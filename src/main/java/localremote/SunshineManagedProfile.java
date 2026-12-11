@@ -85,6 +85,18 @@ final class SunshineManagedProfile {
                     "id", "jrc-paced-fixed-physical-display-v1", "sha256", "1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"))).toList();
     // Independently reviewed builds. Each digest covers sorted relative paths and hashes of all 117 runtime files.
     private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("723a9c21cff1df0b8fab8dba7541c1e0129b8a0b4d62edb26d1e49f8144a4fdf", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"))).toList()),
+            new ReviewedRuntime("dcd9efebe01a9828004617e7d985b6c4d398aa4ba2eda74a848d3a37558c7d36", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "95f07d2a80d9a43770c0d84c272331e13124faf40433c755eac16f29c60c3c5a"))).toList()),
+            new ReviewedRuntime("b039c950665d8bcce7d4eb12709eac59f94c20dd0cab8ca1c7fa40b4af4e8429", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "964e8ca97f567ace2282b77c0d16bda13f613b639efc8bb07256feab4fc7f10c"))).toList()),
             new ReviewedRuntime("1c09239bc1bb68dfeba9d33ae1740d0e4121cc6686e063741108d1393122bf96", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(Map.of(
                             "id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"))).toList()),
@@ -291,6 +303,24 @@ final class SunshineManagedProfile {
         }
     }
 
+    /** Prepare a new runtime directory and retain the old identity/pairing files until the caller publishes its pointer. */
+    static Instance upgrade(Instance expected,Build build,Path destination)throws IOException{
+        return upgrade(expected,build,destination,REVIEWED_RUNTIMES);
+    }
+
+    static Instance upgrade(Instance expected,Build build,Path destination,String reviewedRuntimeSha)throws IOException{
+        return upgrade(expected,build,destination,List.of(guardedRuntime(reviewedRuntimeSha)));
+    }
+
+    private static Instance upgrade(Instance expected,Build build,Path destination,List<ReviewedRuntime> runtimes)throws IOException{
+        if(expected.runtimeFiles().equals(build.files()))return expected;
+        try(var lease=SunshineOwnedProcess.claimInstance(expected)){
+            expected.revalidate();
+            return stage(build,destination,build.manifestSha256(),expected.bindAddress(),expected.port(),
+                    SunshineSecretStore.windows(),runtimes,expected.displayTarget(),expected);
+        }
+    }
+
     static PhysicalDisplayChange planPhysicalDisplayChange(Instance expected, String target) throws IOException {
         requirePhysicalDisplayChange(expected, target);
         String revision = UUID.randomUUID().toString();
@@ -436,6 +466,12 @@ final class SunshineManagedProfile {
     private static Instance stage(Build inspected, Path destination, String approvedManifestSha, String bindAddress, int port,
                                   SunshineSecretStore secrets, List<ReviewedRuntime> reviewedRuntimes, String displayTarget)
             throws IOException {
+        return stage(inspected,destination,approvedManifestSha,bindAddress,port,secrets,reviewedRuntimes,displayTarget,null);
+    }
+
+    private static Instance stage(Build inspected, Path destination, String approvedManifestSha, String bindAddress, int port,
+                                  SunshineSecretStore secrets, List<ReviewedRuntime> reviewedRuntimes, String displayTarget,
+                                  Instance previous) throws IOException {
         if(inspected==null||!inspected.manifestSha256().equals(approvedManifestSha))throw invalid("此构建尚未获得本机明确批准。");
         Build build=inspectBuild(inspected.manifest(), reviewedRuntimes);
         if(!build.manifestSha256().equals(approvedManifestSha))throw invalid("构建在批准后改变。");
@@ -458,11 +494,24 @@ final class SunshineManagedProfile {
             if(!target.getParent().toRealPath().startsWith(root))throw invalid("运行目录出现链接。");
             Files.copy(source,target);secureNew(target);if(!digest(target).equals(entry.sha256()))throw invalid("复制后的运行文件哈希不匹配。");
         }
-        String id=UUID.randomUUID().toString();Path cfg=root.resolve("config");Files.createDirectory(cfg);Files.createDirectory(cfg.resolve("keys"));
+        String id=previous==null?UUID.randomUUID().toString():previous.id();Path cfg=root.resolve("config");Files.createDirectory(cfg);Files.createDirectory(cfg.resolve("keys"));
         Path config=cfg.resolve("sunshine.conf"),credentials=cfg.resolve("credentials.json"),secret=cfg.resolve("manager-admin.dpapi"),cert=cfg.resolve("keys/server.crt");
         writeNew(cfg.resolve("apps.json"),Json.stringify(Map.of("env",Map.of(),"apps",List.of(Map.of("name","Desktop","exclude-global-prep-cmd",true,"image-path","desktop.png")))).getBytes(StandardCharsets.UTF_8));
-        try(var seed=SunshineCredentials.generate(id,secrets)){
-            writeNew(credentials,seed.credentialsJson());writeNew(secret,seed.protectedPassword());
+        if(previous==null){
+            try(var seed=SunshineCredentials.generate(id,secrets)){
+                writeNew(credentials,seed.credentialsJson());writeNew(secret,seed.protectedPassword());
+            }
+        }else{
+            previous.revalidate();
+            // Identity-bound DPAPI entropy is unchanged; no passwords are decrypted or regenerated.
+            for(String name:List.of("credentials.json","manager-admin.dpapi","keys/server.crt","keys/server.key","sunshine-state.json","account-scope.txt")){
+                Path source=previous.root().resolve("config").resolve(name);
+                if(!Files.exists(source,LinkOption.NOFOLLOW_LINKS))continue;
+                source=regular(source);
+                Path target=cfg.resolve(name);
+                Files.copy(source,target);secureNew(target);
+                if(!digest(source).equals(digest(target)))throw invalid("迁移后的配对资料校验失败。");
+            }
         }
         String body=configuration(cfg,bindAddress,port,id,targetSetting);
         writeNew(config,body.getBytes(StandardCharsets.UTF_8));
@@ -697,7 +746,7 @@ final class SunshineManagedProfile {
     }
     private static String field(Map<String,Object> data,String name)throws IOException{if(data.get(name) instanceof String s)return s;throw invalid("实例字段缺失。");}
     private static void writeNew(Path file,byte[] bytes)throws IOException{Files.write(file,bytes,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);secureNew(file);}
-    private static void secureNew(Path file)throws IOException{
+    static void secureNew(Path file)throws IOException{
         var acl=Files.getFileAttributeView(file,AclFileAttributeView.class,LinkOption.NOFOLLOW_LINKS);
         if(acl!=null){
             var entry=AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(Files.getOwner(file,LinkOption.NOFOLLOW_LINKS))

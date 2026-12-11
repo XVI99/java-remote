@@ -6,6 +6,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $application = (Resolve-Path -LiteralPath $AppDirectory).Path
+$clientBuild = Get-Content -LiteralPath (Join-Path $application 'Client/jrc-client-build.json') -Raw | ConvertFrom-Json
+if ($clientBuild.verification -ne $false -or $clientBuild.clientSha256 -ne (Get-FileHash -LiteralPath (Join-Path $application 'Client/JavaRemoteClient.exe') -Algorithm SHA256).Hash.ToLowerInvariant()) {
+    throw '只能打包完整且经过核对的正式工作台，验证构建不可用于交付。'
+}
 foreach ($relative in 'JavaRemote.exe','runtime\bin\javaw.exe','Client\JavaRemoteClient.exe','Sunshine\jrc-managed-build.json') {
     if (-not (Test-Path -LiteralPath (Join-Path $application $relative))) { throw "应用包缺少 $relative" }
 }
@@ -30,7 +34,8 @@ $manifest = Join-Path $stage 'payload.sha256'
 $source = Join-Path $stage 'PortableLauncher.cs'
 $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'packaging\PortableLauncher.cs') -Raw
 [IO.File]::WriteAllText($source,$template.Replace('__PAYLOAD_SHA256__',$hash),[Text.UTF8Encoding]::new($false))
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /utf8output "/out:$output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$framework\System.IO.Compression.dll" "/reference:$framework\System.IO.Compression.FileSystem.dll" "/resource:$archive,payload.zip" "/resource:$manifest,payload.sha256" $source
+$icon = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'packaging\assets\JavaRemote.ico')).Path
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /utf8output "/win32icon:$icon" "/out:$output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$framework\System.IO.Compression.dll" "/reference:$framework\System.IO.Compression.FileSystem.dll" "/resource:$archive,payload.zip" "/resource:$manifest,payload.sha256" $source
 if ($LASTEXITCODE -ne 0) { throw '单文件 EXE 构建失败。' }
 $verify = Start-Process -FilePath $output -ArgumentList '--verify-payload' -WindowStyle Hidden -PassThru -Wait
 if ($verify.ExitCode -ne 0) { throw '内嵌应用包校验失败。' }

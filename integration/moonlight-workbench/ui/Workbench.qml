@@ -3,10 +3,11 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Window
 import QtCore
+import QtQml.Models
 import ComputerModel 1.0
 import ComputerManager 1.0
-import AppModel 1.0
 import StreamingPreferences 1.0
+import JavaRemoteLocal 1.0
 
 Rectangle {
     id: workbench
@@ -18,7 +19,9 @@ Rectangle {
     readonly property color secondary: uiTheme.secondaryLabel
     readonly property color blue: uiTheme.focus
     readonly property color green: uiTheme.success
-    readonly property bool hasDevice: selection.row !== undefined
+    readonly property bool hasDevice: selection.accountId !== undefined
+    readonly property var accountDevices: access.state.accountDevices || []
+    readonly property alias accountAccess: access
     property string selectedId: ""
     property var selection: ({})
     property string notice: ""
@@ -32,10 +35,12 @@ Rectangle {
     property bool pollingDevices: false
     property int recoveryAttempts: 0
     property int recoveryGeneration: 0
-    property int probedRunningApp: -1
     property double recoveryDeadline: 0
     property string recoveryDevice: ""
-    property var appModel: null
+    property bool controlMode: true
+    property double connectedAt: 0
+    property string activeHostName: ""
+    property string activeNativeId: ""
 
     Settings {
         id: appearance
@@ -58,10 +63,85 @@ Rectangle {
     }
 
     ComputerModel { id: computers }
-    Component { id: appProvider; AppModel {} }
+    LocalAccess { id: access; objectName: "workbenchAccount" }
+    Timer {
+        interval: 2000; repeat: true; running: true
+        onTriggered: access.request({command:"status"})
+    }
+    Connections {
+        target: access
+        function onChanged() {
+            workbench.refreshSelection()
+            if (workbench.adding && !access.busy) {
+                workbench.adding=false
+                workbench.notice=access.state.message || ""
+                if(access.state.ok) { hostField.clear(); addSheet.close() }
+            }
+            if(!access.state.loggedIn && remoteSession.running) workbench.cancelPendingConnection()
+            const ready=access.state.readyPair || {}
+            if(workbench.pairingId !== "" && ready.address === workbench.selection.peerAddress &&
+                    workbench.selection.row !== undefined && !workbench.pairingNativeStarted) {
+                workbench.pairingNativeStarted=true
+                computers.pairAccountComputer(workbench.selection.row,ready.pin,ready.serverCertificate)
+                access.request({command:"pair-consumed"})
+            } else if(workbench.pairingId !== "" && !access.busy && access.state.ok === false) {
+                workbench.pairingId="";workbench.notice=access.state.message || "设备验证失败。"
+            }
+            workbench.discoverAccountDevices()
+        }
+    }
+    property bool pairingNativeStarted: false
+    property var discoveredAddresses: ({})
+    Timer { interval: 5000; repeat: true; running: !!access.state.loggedIn; onTriggered: workbench.discoverAccountDevices() }
+    PeerServices { id: peerServices }
+    RemoteWorkspace {
+        id: remoteWorkspace
+        objectName: "workbenchRemoteWorkspace"
+        onLastWindowClosed: workbench.cancelPendingConnection()
+    }
+    Connections {
+        target: peerServices
+        function onChanged() { if(remoteWorkspace.active)remoteWorkspace.setDisplays(peerServices.displays) }
+    }
+    RemoteSession {
+        id: remoteSession
+        objectName: "workbenchRemoteSession"
+        onConnectionStarted: {
+            remoteWorkspace.begin(controlMode)
+            peerServices.start(ComputerManager,workbench.activeNativeId)
+            workbench.connectedAt = Date.now()
+            recoveryDelay.stop()
+            workbench.notice = ""
+        }
+        onChanged: if (connected) workbench.controlMode = controlMode
+        onSessionEnded: (rendered, interrupted, displaySwitched, error) => {
+            remoteWorkspace.clear()
+            peerServices.stop()
+            workbench.desktopFinished(rendered, interrupted, displaySwitched, error)
+        }
+    }
+    Connections {
+        target: remoteSession
+        function onShowRequested() { remoteWorkspace.showActive() }
+        function onMinimizeRequested() { remoteWorkspace.minimizeAll() }
+    }
+    Instantiator {
+        model: remoteWorkspace
+        delegate: RemoteViewer {
+            required property DisplayGroup displayGroup
+            group: displayGroup
+            workspace: remoteWorkspace
+            session: remoteSession
+            services: peerServices
+            theme: uiTheme
+            hostName: workbench.activeHostName || "远程电脑"
+            connectedAt: workbench.connectedAt
+        }
+    }
 
     Component.onCompleted: {
         computers.initialize(ComputerManager)
+        access.initialize()
         refreshSelection()
     }
 
@@ -83,8 +163,12 @@ Rectangle {
         pollingDevices = false
     }
 
+    function requestAppClose() {
+        if (!exitSheet.visible) exitSheet.open()
+    }
+
     Keys.onEscapePressed: event => {
-        if (!reconnecting && appModel === null) {
+        if (!reconnecting && !connecting) {
             event.accepted = false
             return
         }
@@ -92,8 +176,24 @@ Rectangle {
     }
 
     function refreshSelection() {
-        selection = computers.workbenchDevice(selectedId)
-        selectedId = selection.id || ""
+        const peer = accountDevices.find(device => device.id === selectedId) || accountDevices[0]
+        if(!access.state.loggedIn || !peer) {selection={};selectedId="";return}
+        const native = computers.workbenchDeviceAtAddress(peer.address)
+        selection = Object.assign({},native,{accountId:peer.id,name:peer.name,peerAddress:peer.address,
+            address:peer.address+":"+peer.port, online:!!peer.online,unknown:false,paired:!!native.paired&&native.certificate===peer.certificate})
+        selectedId = peer.id
+    }
+
+    function discoverAccountDevices() {
+        if(!access.state.loggedIn)return
+        const now=Date.now()
+        for(const peer of accountDevices) {
+            if(!peer.online || now-(discoveredAddresses[peer.id] || 0)<15000)continue
+            const native=computers.workbenchDeviceAtAddress(peer.address)
+            if(native.row !== undefined && native.online)continue
+            discoveredAddresses[peer.id]=now
+            ComputerManager.addNewHostManually(peer.address+":"+peer.port)
+        }
     }
 
     function chooseDevice(id) {
@@ -117,109 +217,79 @@ Rectangle {
 
     function addDevice() {
         const address = hostAddress(hostField.text)
-        if (address === "") {
-            notice = "请输入可用的 Tailscale IPv4，或本机回环地址。"
+        if (address === "" || address.startsWith("127.")) {
+            notice = "请输入另一台电脑的 Tailscale IPv4 地址。"
             hostField.forceActiveFocus()
             return
         }
         if (adding) return
         adding = true
         notice = "正在检测设备…"
-        ComputerManager.addNewHostManually(address)
+        if(!access.request({command:"account-add",address:address.split(":")[0]}))adding=false
     }
 
     function pairDevice() {
-        if (!hasDevice || !selection.online || selection.paired || pairingId !== "") return
+        if (!hasDevice || selection.row === undefined || !selection.online || selection.paired || pairingId !== "") {
+            notice="设备正在准备连接，请稍后重试。";return
+        }
         pairingId = selectedId
-        pairingCode = computers.generatePinString()
-        computers.pairComputer(selection.row, pairingCode)
-        pairingSheet.open()
+        pairingNativeStarted=false
+        notice="正在验证账号并连接设备…"
+        if(!access.request({command:"pair-peer",address:selection.peerAddress,pin:computers.generatePinString()})) {
+            pairingId="";notice="本机状态正在更新，请稍后重试。"
+        }
     }
 
     function launchDesktop(automatic) {
-        if (!hasDevice || connecting || (!automatic && (!selection.online || !selection.paired))) return false
+        if (!hasDevice || selection.row === undefined || connecting || (!automatic && (!selection.online || !selection.paired))) return false
         if (!automatic) {
-            probedRunningApp = -1
             recoveryAttempts = 0
             recoveryDevice = selectedId
         }
         cancelled = false
         connecting = true
         notice = "正在读取桌面…"
-        appModel = appProvider.createObject(workbench)
-        appModel.initialize(ComputerManager, selection.row, false)
-        if (!tryDesktop()) appDeadline.restart()
-        return true
-    }
-
-    function tryDesktop() {
-        if (!connecting || appModel === null) return false
-        const row = appModel.workbenchDesktopIndex()
-        if (row < 0) return false
-        const session = appModel.createSessionForApp(row)
-        if (!session) return false
-        session.workbenchMode = true
-        session.workbenchRunningApp = probedRunningApp
-        appDeadline.stop()
-        appModel.destroy()
-        appModel = null
-        notice = resumeIntent ? "正在恢复连接…" : "正在建立连接…"
-        let connectionError = ""
-        let connectedAt = 0
-        session.displayLaunchError.connect(function(message) { connectionError = message })
-        session.connectionStarted.connect(function() {
-            connectedAt = Date.now()
-            recoveryDelay.stop()
-            notice = ""
-        })
-        session.sessionFinished.connect(function() {
+        connectedAt = 0
+        activeHostName=selection.name
+        activeNativeId=selection.id
+        if (!remoteSession.start(selection.id, controlMode)) {
             connecting = false
-            const rendered = session.workbenchHasRenderedVideo()
-            const interrupted = session.workbenchNetworkInterrupted()
-            if (rendered) {
-                resumeIntent = true
-                if (session.workbenchHostDisplaySwitched() || (connectedAt > 0 && Date.now() - connectedAt >= 20000)) {
-                    recoveryAttempts = 0
-                    reconnecting = false
-                }
-            }
-            if (cancelled) {
-                cancelRecovery()
-            } else if (interrupted || (reconnecting && !rendered && connectionError !== "")) {
-                if (!reconnecting) {
-                    reconnecting = true
-                    ++recoveryGeneration
-                    recoveryDeadline = Date.now() + 45000
-                }
-                notice = "连接中断，正在等待主机恢复。"
-            } else {
-                reconnecting = false
-                notice = connectionError !== "" ? connectionError : "会话已断开，可以重新连接。"
-            }
-        })
-        session.readyForDeletion.connect(function() {
-            if (reconnecting && !connecting) recoveryDelay.restart()
-        })
-        workbench.StackView.view.push("qrc:/gui/StreamSegue.qml",
-                                     { session: session, appName: "桌面", isResume: resumeIntent,
-                                       workbenchPreparationFailed: preparationFailed,
-                                       workbenchCancelled: function() { cancelled = true } },
-                                     StackView.Immediate)
+            notice = "无法打开远控窗口，请稍后重试。"
+            if (reconnecting) recoveryDelay.restart()
+            return false
+        }
         return true
     }
 
-    function preparationFailed(error) {
+    function desktopFinished(rendered, interrupted, displaySwitched, error) {
         connecting = false
-        if (cancelled) cancelRecovery()
-        else if (reconnecting) recoveryDelay.restart()
-        else notice = error || "串流未准备好，请检查主机后重试。"
+        if (rendered) {
+            resumeIntent = true
+            if (displaySwitched || (connectedAt > 0 && Date.now() - connectedAt >= 20000)) {
+                recoveryAttempts = 0
+                reconnecting = false
+            }
+        }
+        if (cancelled) {
+            cancelRecovery()
+        } else if (interrupted || (reconnecting && !rendered && error !== "")) {
+            if (!reconnecting) {
+                reconnecting = true
+                ++recoveryGeneration
+                recoveryDeadline = Date.now() + 45000
+            }
+            notice = "连接中断，正在等待主机恢复。"
+        } else {
+            reconnecting = false
+            notice = error !== "" ? error : "会话已断开，可以重新连接。"
+        }
+        if (reconnecting) recoveryDelay.restart()
     }
 
     function cancelPendingConnection() {
-        appDeadline.stop()
-        if (appModel !== null) appModel.destroy()
-        appModel = null
-        connecting = false
+        cancelled = true
+        if (remoteSession.running) remoteSession.stop()
+        else connecting = false
         cancelRecovery()
     }
 
@@ -233,7 +303,7 @@ Rectangle {
     function canRecover() {
         if (!reconnecting || connecting) return false
         refreshSelection()
-        if (!hasDevice || selection.id !== recoveryDevice ||
+        if (!hasDevice || selection.accountId !== recoveryDevice ||
                 Date.now() >= recoveryDeadline || recoveryAttempts >= 2) {
             cancelRecovery()
             notice = "未能恢复连接。请确认主机在线且配对仍有效。"
@@ -247,35 +317,17 @@ Rectangle {
         interval: 450
         onTriggered: {
             if (workbench.canRecover() &&
-                    !computers.probeWorkbenchRecovery(workbench.recoveryDevice, workbench.recoveryGeneration)) {
+                    !computers.probeWorkbenchRecovery(workbench.selection.id, workbench.recoveryGeneration)) {
                 restart()
             }
         }
-    }
-
-    Timer {
-        id: appDeadline
-        interval: 6000
-        onTriggered: {
-            connecting = false
-            if (appModel !== null) appModel.destroy()
-            appModel = null
-            if (reconnecting) recoveryDelay.restart()
-            else notice = "未检测到可用桌面。请确认主机已启动串流。"
-        }
-    }
-
-    Connections {
-        target: appModel
-        function onRowsInserted() { Qt.callLater(workbench.tryDesktop) }
-        function onModelReset() { Qt.callLater(workbench.tryDesktop) }
     }
 
     Connections {
         target: computers
         function onWorkbenchRecoveryProbed(id, generation, result, runningApp) {
             if (!workbench.reconnecting || workbench.connecting) return
-            if (id !== workbench.recoveryDevice || generation !== workbench.recoveryGeneration) {
+            if (id !== workbench.selection.id || generation !== workbench.recoveryGeneration) {
                 recoveryDelay.restart()
                 return
             }
@@ -286,7 +338,6 @@ Rectangle {
             } else if (result === ComputerModel.HostReady) {
                 console.info("JavaRemote verified paired host readiness for recovery")
                 ++workbench.recoveryAttempts
-                workbench.probedRunningApp = runningApp
                 workbench.launchDesktop(true)
             } else {
                 recoveryDelay.restart()
@@ -300,23 +351,16 @@ Rectangle {
             if (workbench.pairingId === "") return
             workbench.pairingId = ""
             workbench.pairingCode = ""
-            pairingSheet.close()
             workbench.refreshSelection()
-            workbench.notice = error ? String(error) : "已配对，可以开始观看。"
+            workbench.notice = error ? "连接验证未完成，请重试。" : "设备验证完成。"
+            if(!error)workbench.launchDesktop(false)
         }
     }
 
     Connections {
         target: ComputerManager
         function onComputerAddCompleted(success) {
-            if (!workbench.adding) return
-            workbench.adding = false
-            workbench.notice = success ? "" : "无法连接此地址。请确认主机已启动并且地址可达。"
-            if (success) {
-                hostField.clear()
-                addSheet.close()
-                workbench.refreshSelection()
-            }
+            workbench.refreshSelection()
         }
     }
 
@@ -352,6 +396,7 @@ Rectangle {
 
     RowLayout {
         id: workspace
+        enabled: !!access.state.loggedIn
         anchors.fill: parent
         spacing: 0
 
@@ -372,10 +417,21 @@ Rectangle {
                 anchors.margins: uiTheme.margin
                 spacing: uiTheme.gap
 
-                SheetTitle { text: "JavaRemote"; Layout.bottomMargin: 12 }
+                RowLayout {
+                    Layout.bottomMargin: 12
+                    spacing: 10
+                    Image {
+                        source: "qrc:/jrc/app-icon.png"
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        sourceSize: Qt.size(64,64)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    SheetTitle { text: "JavaRemote" }
+                }
                 Action {
                     objectName: "workbenchOpenHost"
-                    text: "允许本机被连接"
+                    text: access.state.online ? "本机在线 · 账号与设备" : "账号与设备"
                     Layout.fillWidth: true
                     onClicked: localAccessSheet.open()
                 }
@@ -396,18 +452,19 @@ Rectangle {
                     id: deviceList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    model: computers
+                    model: workbench.accountDevices
                     spacing: 4
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
                     delegate: ItemDelegate {
                         id: device
-                        required property string deviceId
-                        required property string name
-                        required property bool online
-                        required property bool paired
-                        required property bool statusUnknown
+                        required property var modelData
+                        readonly property string deviceId: modelData.id
+                        readonly property string name: modelData.name
+                        readonly property bool online: modelData.online
+                        readonly property bool paired: online
+                        readonly property bool statusUnknown: false
                         width: ListView.view.width
                         implicitHeight: uiTheme.rowHeight
                         padding: uiTheme.rowInset
@@ -514,10 +571,10 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.maximumWidth: 420
                     horizontalAlignment: Text.AlignHCenter
-                    text: !workbench.hasDevice ? "填写另一台电脑的 Tailscale IP，并在对方确认配对。"
+                    text: !workbench.hasDevice ? "在另一台电脑使用相同账号和密码登录，设备会自动同步。也可以填写对方 Tailscale IP。"
                           : workbench.selection.unknown ? "正在检测设备是否可达。"
                           : !workbench.selection.online ? "设备离线。主机恢复后可重新连接。"
-                          : !workbench.selection.paired ? "在主机上确认四位配对码，即可授权此设备。"
+                          : !workbench.selection.paired ? "账号已验证，点击开始控制即可连接。"
                           : workbench.selection.address
                     color: workbench.hasDevice && workbench.selection.online ? workbench.green : workbench.secondary
                 }
@@ -528,6 +585,53 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     visible: text !== ""
                     text: workbench.notice
+                }
+
+                ColumnLayout {
+                    visible: remoteSession.connected
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: uiTheme.gap
+                    Note {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: (remoteSession.controlMode ? "控制模式" : "观看模式")
+                              + (remoteSession.minimized ? " · 远控窗口已最小化" : " · 远控窗口已打开")
+                    }
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        Action {
+                            objectName: "workbenchControlMode"
+                            text: "控制模式"
+                            primary: remoteSession.controlMode
+                            onClicked: remoteSession.setControl(true)
+                        }
+                        Action {
+                            objectName: "workbenchWatchMode"
+                            text: "观看模式"
+                            primary: !remoteSession.controlMode
+                            onClicked: remoteSession.setControl(false)
+                        }
+                    }
+                    Flow {
+                        Layout.preferredWidth: Math.min(460, workbench.width - 2 * uiTheme.margin - 240)
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 8
+                        Action {
+                            objectName: "workbenchShowRemote"
+                            text: remoteSession.minimized ? "恢复远控窗口" : "显示远控窗口"
+                            onClicked: remoteSession.showWindow()
+                        }
+                        Action {
+                            objectName: "workbenchMinimizeRemote"
+                            text: "最小化远控窗口"
+                            enabled: !remoteSession.minimized
+                            onClicked: remoteSession.minimizeWindow()
+                        }
+                        Action {
+                            objectName: "workbenchCloseRemote"
+                            text: "关闭远控窗口"
+                            onClicked: workbench.cancelPendingConnection()
+                        }
+                    }
                 }
 
                 Item { Layout.fillHeight: true }
@@ -555,19 +659,33 @@ Rectangle {
                         }
                     }
                     Action {
+                        objectName: "workbenchStartWatching"
+                        text: "观看模式"
+                        visible: workbench.hasDevice && workbench.selection.online && workbench.selection.paired
+                                 && !workbench.connecting && !workbench.reconnecting
+                        onClicked: {
+                            workbench.controlMode = false
+                            workbench.launchDesktop(false)
+                        }
+                    }
+                    Action {
+                        objectName: "workbenchStartControl"
                         primary: !workbench.reconnecting && !workbench.connecting
-                        enabled: workbench.appModel !== null ||
-                                 (!workbench.connecting && workbench.pairingId === "" &&
+                        enabled: workbench.connecting ||
+                                 (workbench.pairingId === "" &&
                                   (workbench.reconnecting || !workbench.hasDevice || workbench.selection.online))
-                        text: workbench.connecting ? "取消连接" : workbench.reconnecting ? "取消恢复"
+                        text: remoteSession.connected ? "关闭远控窗口" : workbench.connecting ? "取消连接" : workbench.reconnecting ? "取消恢复"
                               : !workbench.hasDevice ? "添加设备" : !workbench.selection.online ? "设备离线"
-                              : !workbench.selection.paired ? "配对"
-                              : workbench.resumeIntent ? "重新连接" : "开始观看"
+                              : !workbench.selection.paired ? "开始控制"
+                              : workbench.resumeIntent ? "重新控制" : "开始控制"
                         onClicked: {
                             if (workbench.connecting || workbench.reconnecting) workbench.cancelPendingConnection()
                             else if (!workbench.hasDevice) addSheet.open()
-                            else if (!workbench.selection.paired) workbench.pairDevice()
-                            else workbench.launchDesktop(false)
+                            else if (!workbench.selection.paired) { workbench.controlMode=true;workbench.pairDevice() }
+                            else {
+                                workbench.controlMode = true
+                                workbench.launchDesktop(false)
+                            }
                         }
                     }
                 }
@@ -606,7 +724,7 @@ Rectangle {
                 id: hostField
                 objectName: "workbenchHostAddress"
                 Layout.fillWidth: true
-                placeholderText: "输入对端的 Tailscale IP，可附加端口"
+                placeholderText: "输入对方的 Tailscale IP"
                 Accessible.name: "对端 Tailscale IP 地址"
                 palette.text: workbench.ink
                 palette.placeholderText: workbench.secondary
@@ -636,6 +754,50 @@ Rectangle {
     }
 
     Sheet {
+        id: exitSheet
+        objectName: "workbenchExitConfirm"
+        onOpened: keepUsing.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 12
+            SheetTitle { text: "退出 JavaRemote？" }
+            Note {
+                Layout.fillWidth: true
+                text: "退出会关闭工作台并停止本机远程访问。需要继续运行时，可以最小化窗口。"
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                Action {
+                    id: keepUsing
+                    objectName: "workbenchKeepUsing"
+                    text: "继续使用"
+                    primary: true
+                    Keys.onReturnPressed: exitSheet.close()
+                    Keys.onEnterPressed: exitSheet.close()
+                    onClicked: exitSheet.close()
+                }
+                Action {
+                    objectName: "workbenchMinimize"
+                    text: "最小化"
+                    onClicked: {
+                        exitSheet.close()
+                        workbench.Window.window.showMinimized()
+                    }
+                }
+                Action {
+                    objectName: "workbenchConfirmExit"
+                    text: "退出应用"
+                    onClicked: {
+                        workbench.Window.window.workbenchExitApproved = true
+                        workbench.Window.window.close()
+                        Qt.quit()
+                    }
+                }
+            }
+        }
+    }
+
+    Sheet {
         id: removeSheet
         objectName: "workbenchRemoveDeviceConfirm"
         property string deviceId: ""
@@ -643,7 +805,7 @@ Rectangle {
         contentItem: ColumnLayout {
             spacing: 12
             SheetTitle { text: "移除设备" }
-            Note { Layout.fillWidth: true; text: "从本机列表中移除“" + removeSheet.deviceName + "”？" }
+            Note { Layout.fillWidth: true; text: "从账号设备列表中移除“" + removeSheet.deviceName + "”？" }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 Action { text: "取消"; onClicked: removeSheet.close() }
@@ -652,9 +814,9 @@ Rectangle {
                     text: "移除"
                     primary: true
                     onClicked: {
-                        const device = computers.workbenchDevice(removeSheet.deviceId)
-                        if (device.row !== undefined && device.id === removeSheet.deviceId) {
-                            computers.deleteComputer(device.row)
+                        const device = workbench.selection
+                        if (access.request({command:"account-remove",id:removeSheet.deviceId})) {
+                            if(device.row !== undefined)computers.deleteComputer(device.row)
                             workbench.selectedId = ""
                             workbench.refreshSelection()
                         }
@@ -669,27 +831,79 @@ Rectangle {
         id: localAccessSheet
         objectName: "workbenchLocalAccess"
         width: Math.min(620, workbench.width - 32)
-        contentItem: LocalAccessPane {
-            theme: uiTheme
-            active: localAccessSheet.visible
+        contentItem: ScrollView {
+            id: localAccessScroll
+            implicitHeight: Math.min(localAccessPane.implicitHeight,
+                                      workbench.height - 2 * uiTheme.margin - 2 * localAccessSheet.padding)
+            contentWidth: availableWidth
+            contentHeight: localAccessPane.implicitHeight
+            clip: true
+            LocalAccessPane {
+                id: localAccessPane
+                width: localAccessScroll.availableWidth
+                theme: uiTheme
+                active: localAccessSheet.visible
+                access: workbench.accountAccess
+            }
         }
     }
 
-    Sheet {
-        id: pairingSheet
-        contentItem: ColumnLayout {
-            spacing: 12
-            SheetTitle { text: "配对设备" }
-            Note { Layout.fillWidth: true; text: "在 Windows 主机的「配对设备」中输入此配对码。"; }
-            Title {
-                Layout.fillWidth: true
-                text: workbench.pairingCode
-                font.pixelSize: uiTheme.fontSize(38)
-                font.letterSpacing: 8
-                horizontalAlignment: Text.AlignHCenter
-                color: workbench.blue
+    Rectangle {
+        id: loginScreen
+        objectName: "workbenchLogin"
+        anchors.fill: parent
+        visible: !access.state.loggedIn
+        color: uiTheme.background
+        z: 10
+        MouseArea { anchors.fill: parent }
+        ColumnLayout {
+            anchors.centerIn: parent
+            width: Math.min(360,parent.width-64)
+            spacing: 16
+            Image { source:"qrc:/jrc/app-icon.png"; Layout.alignment:Qt.AlignHCenter; Layout.preferredWidth:64; Layout.preferredHeight:64 }
+            Title { text:"登录 JavaRemote"; Layout.alignment:Qt.AlignHCenter; font.pixelSize:uiTheme.fontSize(24) }
+            Note { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; text:"首次使用直接设置账号和密码。其他电脑填写相同信息，即可共享设备列表。" }
+            TextField {
+                id: accountName
+                objectName: "workbenchUsername"
+                Layout.fillWidth:true
+                placeholderText:"自定义账号"
+                maximumLength:128
+                enabled:!access.busy
+                color:workbench.ink; placeholderTextColor:workbench.secondary
+                selectByMouse:true
+                implicitHeight:44
+                background: Rectangle { color:uiTheme.surface; radius:10; border.color:accountName.activeFocus?uiTheme.focus:uiTheme.separator }
+                onAccepted: accountPassword.forceActiveFocus()
             }
-            Action { Layout.alignment: Qt.AlignRight; text: "返回"; onClicked: pairingSheet.close() }
+            TextField {
+                id: accountPassword
+                objectName: "workbenchPassword"
+                Layout.fillWidth:true
+                placeholderText:"密码"
+                maximumLength:1024
+                echoMode:TextInput.Password
+                enabled:!access.busy
+                color:workbench.ink; placeholderTextColor:workbench.secondary
+                selectByMouse:true
+                implicitHeight:44
+                background: Rectangle { color:uiTheme.surface; radius:10; border.color:accountPassword.activeFocus?uiTheme.focus:uiTheme.separator }
+                onAccepted: loginButton.login()
+            }
+            Action {
+                id: loginButton
+                objectName: "workbenchLoginSubmit"
+                Layout.fillWidth:true
+                primary:true
+                text:access.busy?"正在处理…":"登录并记住"
+                enabled:!access.busy&&accountName.text.trim()!==""&&accountPassword.text!==""
+                function login() {
+                    if(enabled&&access.request({command:"login",username:accountName.text,password:accountPassword.text}))accountPassword.clear()
+                }
+                onClicked:login()
+            }
+            Note { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; text:access.state.message || "登录信息会加密保存在本机。" }
+            Note { Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter; text:"Tailscale · "+(access.state.network || "正在检测") }
         }
     }
 

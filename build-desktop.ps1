@@ -136,7 +136,8 @@ try {
         '--strip-debug', '--no-header-files', '--no-man-pages', '--compress=2', '--output', $runtime)
     Invoke-JdkTool $jpackage @('--type', 'app-image', '--name', 'JavaRemote', '--dest', $packageOut,
         '--input', $inputDir, '--main-jar', $mainJarName, '--main-class', 'localremote.DesktopLauncher',
-        '--runtime-image', $runtime, '--java-options', '-Dfile.encoding=UTF-8')
+        '--runtime-image', $runtime, '--java-options', '-Dfile.encoding=UTF-8',
+        '--icon', (Join-Path $root 'packaging\assets\JavaRemote.ico'))
 
     $image = Join-Path $packageOut 'JavaRemote'
     foreach ($required in @('JavaRemote.exe', 'runtime\bin\java.exe', 'runtime\bin\javaw.exe', "app\$mainJarName", "app\$jnaName")) {

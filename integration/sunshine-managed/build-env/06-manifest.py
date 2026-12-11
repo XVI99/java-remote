@@ -39,6 +39,8 @@ FIXED_CADENCE_ID = 'jrc-paced-fixed-physical-display-v1'
 FIXED_CADENCE_SHA = '1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11'
 DISPLAY_RECONNECT_ID = 'jrc-display-switch-reconnect-v1'
 DISPLAY_RECONNECT_SHA = '6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919'
+DESKTOP_SERVICES_ID = 'jrc-paired-desktop-services-v1'
+DESKTOP_SERVICES_SHA = '9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4'
 MAX_FILES, MAX_TOTAL = 4096, 1024 * 1024 * 1024
 
 
@@ -72,7 +74,12 @@ def main() -> int:
     profiles.add_argument('--canvas-point-selection', action='store_true')
     profiles.add_argument('--paced-fixed-display', action='store_true')
     profiles.add_argument('--display-reconnect', action='store_true')
+    profiles.add_argument('--desktop-services', action='store_true')
+    profiles.add_argument('--account-peers', action='store_true')
+    profiles.add_argument('--window-services', action='store_true')
     args = parser.parse_args()
+    if args.account_peers or args.window_services:
+        args.desktop_services=True
     stage = STAGE.with_name('sunshine-jrc-stage-owned-vdd') if args.owned_virtual_display else STAGE
     if args.virtual_display_privacy:
         stage = STAGE.with_name('sunshine-jrc-stage-vdd-privacy')
@@ -86,7 +93,13 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-fixed-cadence')
     if args.display_reconnect:
         stage = STAGE.with_name('sunshine-jrc-stage-display-reconnect')
-    paced_display = args.paced_fixed_display or args.display_reconnect
+    if args.desktop_services:
+        stage = STAGE.with_name('sunshine-jrc-stage-desktop-services')
+    if args.account_peers:
+        stage = STAGE.with_name('sunshine-jrc-stage-account-peers')
+    if args.window_services:
+        stage = STAGE.with_name('sunshine-jrc-stage-window-services')
+    paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
     canvas_retirement = args.canvas_input_retirement or canvas_heartbeat
@@ -197,8 +210,11 @@ def main() -> int:
         manifest['runtimePatches'].append({'id': CANVAS_PICK_ID, 'sha256': CANVAS_PICK_SHA})
     if paced_display:
         manifest['runtimePatches'].append({'id': FIXED_CADENCE_ID, 'sha256': FIXED_CADENCE_SHA})
-    if args.display_reconnect:
+    if args.display_reconnect or args.desktop_services:
         manifest['runtimePatches'].append({'id': DISPLAY_RECONNECT_ID, 'sha256': DISPLAY_RECONNECT_SHA})
+    if args.desktop_services:
+        assert b'/jrc/desktop' in image and b'/jrc/clipboard' in image, 'paired desktop routes missing'
+        manifest['runtimePatches'].append({'id': DESKTOP_SERVICES_ID, 'sha256': DESKTOP_SERVICES_SHA})
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(json.dumps({k: manifest[k] for k in ('schema', 'sourceCommit', 'managedPatchId', 'managedPatchSha256', 'sunshineExeSha256', 'fileCount', 'totalBytes')}, indent=2))
     print('imports:', ', '.join(exe_imports))

@@ -26,6 +26,7 @@ internal static class PortableLauncher
         using (var window = new Form())
         {
             window.Text = "JavaRemote";
+            window.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             window.ClientSize = new Size(360, 100);
             window.FormBorderStyle = FormBorderStyle.FixedDialog;
             window.MaximizeBox = false;

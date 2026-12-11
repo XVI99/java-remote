@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$shadow = Join-Path $root 'tools/moonlight-workbench-build'
+$shadow = Join-Path $root $(if ($Verification) { 'tools/moonlight-workbench-build' } else { 'tools/moonlight-workbench-release-build' })
 $source = Join-Path $root 'tools/moonlight-qt-build-src'
 $qt = Join-Path $root 'tools/qt-msvc/sdk/bin'
 $vcEnvironment = (Resolve-Path -LiteralPath $VcVars).Path
@@ -61,6 +61,14 @@ $crt = Get-ChildItem -LiteralPath $runtime -File -Filter '*.dll'
 foreach ($lib in $crt) { Copy-Item -LiteralPath $lib.FullName -Destination $destination }
 Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $destination 'LICENSE-Moonlight.txt')
 $exe = Join-Path $destination 'JavaRemoteClient.exe'
-& (Join-Path $qt 'windeployqt.exe') --verbose 0 --release --no-compiler-runtime --qmldir (Join-Path $source 'app/workbench') --qmldir (Join-Path $source 'app/gui') $exe
+& (Join-Path $qt 'windeployqt.exe') --verbose 0 --release --no-compiler-runtime --no-ffmpeg --qmldir (Join-Path $source 'app/workbench') --qmldir (Join-Path $source 'app/gui') $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed.' }
+if (-not $Verification) {
+    $binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+    if ($binaryText.Contains('JRC_WORKBENCH_VERIFY_WINDOWS') -or $binaryText.Contains('JRC_WORKBENCH_VERIFY_REAL_HELPER')) {
+        throw '正式工作台含有验证入口；请使用隔离的干净构建目录。'
+    }
+}
+$metadata = [ordered]@{ schema = 1; verification = [bool]$Verification; clientSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() }
+[IO.File]::WriteAllText((Join-Path $destination 'jrc-client-build.json'),($metadata | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 Write-Output "WORKBENCH=$exe"

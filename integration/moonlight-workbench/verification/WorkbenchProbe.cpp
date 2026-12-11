@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJSValue>
@@ -13,6 +14,9 @@
 #include <QTest>
 #include <QTimer>
 #include <QVariant>
+#include "LocalAccess.hpp"
+#include "PeerServices.hpp"
+#include "backend/identitymanager.h"
 
 #include <algorithm>
 #include <cmath>
@@ -210,59 +214,122 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     return true;
 }
 
+static bool checkCloseConfirmation(QQuickWindow* window, QObject* item, const QDir& directory)
+{
+    auto* sheet = item->findChild<QObject*>(QStringLiteral("workbenchExitConfirm"));
+    auto* keep = item->findChild<QQuickItem*>(QStringLiteral("workbenchKeepUsing"));
+    auto* minimize = item->findChild<QQuickItem*>(QStringLiteral("workbenchMinimize"));
+    auto* exit = item->findChild<QQuickItem*>(QStringLiteral("workbenchConfirmExit"));
+    auto* appearance = item->findChild<QObject*>(QStringLiteral("workbenchAppearance"));
+    auto* quality = item->findChild<QObject*>(QStringLiteral("workbenchQuality"));
+    if (!sheet || !keep || !minimize || !exit || !appearance || !quality) return false;
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+
+    for (const QString& mode : {QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("compact")}) {
+        qInfo().noquote() << "Checking close confirmation" << mode;
+        appearance->setProperty("followSystem", mode != QStringLiteral("dark"));
+        appearance->setProperty("highContrast", mode == QStringLiteral("compact"));
+        appearance->setProperty("textScale", mode == QStringLiteral("compact") ? 1.25 : 1.0);
+        window->resize(mode == QStringLiteral("compact") ? QSize(720, 530) : QSize(1120, 690));
+        QTest::qWait(250);
+        if (window->close()) return false;
+        QTest::qWait(250);
+        if (!window->isVisible() || !sheet->property("visible").toBool() || !keep->hasActiveFocus() ||
+            window->property("workbenchExitApproved").toBool()) return false;
+        if (!window->grabWindow().save(directory.filePath(QStringLiteral("close-") + mode + QStringLiteral(".png")))) return false;
+        // Repeated close requests must retain one dialog and the safe default.
+        if (window->close()) return false;
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(250);
+        if (sheet->property("visible").toBool() || !window->isVisible() ||
+            window->property("workbenchExitApproved").toBool()) {
+            qCritical("Return did not dismiss the safe default");
+            return false;
+        }
+
+        if (window->close()) return false;
+        QTest::qWait(250);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::qWait(250);
+        if (sheet->property("visible").toBool() || !window->isVisible()) return false;
+
+        if (window->close()) return false;
+        QTest::qWait(250);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(keep));
+        QTest::qWait(250);
+        if (sheet->property("visible").toBool() || !window->isVisible()) return false;
+    }
+
+    // Closing while another sheet is open must still request confirmation.
+    qInfo("Checking minimize while settings are open");
+    QMetaObject::invokeMethod(quality, "open");
+    QTest::qWait(250);
+    if (window->close()) return false;
+    QTest::qWait(250);
+    qInfo("Checking explicit exit");
+    if (!sheet->property("visible").toBool()) return false;
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(minimize));
+    QTest::qWait(300);
+    if (sheet->property("visible").toBool() || !window->isVisible() ||
+        !(window->windowStates() & Qt::WindowMinimized) || window->property("workbenchExitApproved").toBool()) return false;
+    window->showNormal();
+    QMetaObject::invokeMethod(quality, "close");
+    QTest::qWait(250);
+    if (window->close()) return false;
+    QTest::qWait(250);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(exit));
+    QTest::qWait(250);
+    if (window->isVisible() || !window->property("workbenchExitApproved").toBool()) return false;
+    qInfo("Close confirmation passed safe keyboard default, repeated close, cancel, minimize, and explicit exit");
+    return true;
+}
+
 static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDir& directory)
 {
-    auto* appearance = item->findChild<QObject*>(QStringLiteral("workbenchAppearance"));
-    auto* add = item->findChild<QObject*>(QStringLiteral("workbenchAddDevice"));
-    auto* address = item->findChild<QObject*>(QStringLiteral("workbenchHostAddress"));
-    auto* local = item->findChild<QObject*>(QStringLiteral("workbenchLocalAccess"));
-    auto* ownAddress = item->findChild<QObject*>(QStringLiteral("localAccessAddress"));
-    if (!appearance || !add || !address || !local || !ownAddress) return false;
+    auto* appearance=item->findChild<QObject*>(QStringLiteral("workbenchAppearance"));
+    auto* login=item->findChild<QQuickItem*>(QStringLiteral("workbenchLogin"));
+    auto* name=item->findChild<QObject*>(QStringLiteral("workbenchUsername"));
+    auto* password=item->findChild<QObject*>(QStringLiteral("workbenchPassword"));
+    auto* submit=item->findChild<QObject*>(QStringLiteral("workbenchLoginSubmit"));
+    auto* access=item->findChild<QObject*>(QStringLiteral("workbenchAccount"));
+    auto* add=item->findChild<QObject*>(QStringLiteral("workbenchAddDevice"));
+    auto* address=item->findChild<QObject*>(QStringLiteral("workbenchHostAddress"));
+    if(!appearance||!login||!name||!password||!submit||!access||!add||!address||!login->isVisible())return false;
     appearance->setProperty("followSystem",false);
-    QTest::qWait(300);
-    if (!window->grabWindow().save(directory.filePath(QStringLiteral("application.png")))) return false;
-    if (!QMetaObject::invokeMethod(add,"open")) return false;
-    QTest::qWait(300);
-    if (!address->property("text").toString().isEmpty()) return false;
-    address->setProperty("text",QStringLiteral("100.64.0.23"));
-    if (address->property("text").toString() != QStringLiteral("100.64.0.23")) return false;
-    if (!window->grabWindow().save(directory.filePath(QStringLiteral("manual-address.png")))) return false;
-    address->setProperty("text",QString());
-    QMetaObject::invokeMethod(add,"close");
-    QMetaObject::invokeMethod(local,"open");
-    QTest::qWait(3500);
-    if (!ownAddress->property("text").toString().isEmpty()) return false;
-    if (!window->grabWindow().save(directory.filePath(QStringLiteral("local-access.png")))) return false;
-    QMetaObject::invokeMethod(local,"close");
-    const QString remote = qEnvironmentVariable("JRC_WORKBENCH_VERIFY_REMOTE");
-    if (!remote.isEmpty()) {
-        QMetaObject::invokeMethod(add,"open");
-        QTest::qWait(200);
-        address->setProperty("text",remote);
-        QMetaObject::invokeMethod(item,"addDevice");
-        for (int attempt=0; attempt<50 && !item->property("hasDevice").toBool(); ++attempt) QTest::qWait(200);
-        if (!item->property("hasDevice").toBool()) return false;
-        auto* remove = item->findChild<QQuickItem*>(QStringLiteral("workbenchRemoveDevice"));
-        auto* dialog = item->findChild<QObject*>(QStringLiteral("workbenchRemoveDeviceConfirm"));
-        auto* confirm = item->findChild<QQuickItem*>(QStringLiteral("workbenchConfirmRemoveDevice"));
-        if (!remove || !dialog || !confirm) return false;
-        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(remove));
-        QTest::qWait(250);
-        if (!dialog->property("visible").toBool()) return false;
-        QMetaObject::invokeMethod(dialog,"close");
-        if (!item->property("hasDevice").toBool()) return false;
-        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(remove));
-        QTest::qWait(250);
-        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(confirm));
-        QTest::qWait(250);
-        if (item->property("hasDevice").toBool() || dialog->property("visible").toBool()) return false;
-        qInfo("JavaRemote added the remote Windows device and removed its local saved entry after confirmation");
+    for(const auto compact:{false,true}){
+        window->resize(compact?QSize(720,530):QSize(1120,690));
+        QTest::qWait(300);
+        if(!window->grabWindow().save(directory.filePath(compact?QStringLiteral("login-compact.png"):QStringLiteral("login.png"))))return false;
     }
-    qInfo("JavaRemote native workbench accepts a manually entered remote address and shows local access in the same app");
+    name->setProperty("text",QStringLiteral("fixture-account"));
+    password->setProperty("text",QStringLiteral("synthetic-password"));
+    QTest::qWait(100);
+    if(!submit->property("enabled").toBool()||!QMetaObject::invokeMethod(submit,"clicked"))return false;
+    QTest::qWait(250);
+    if(login->isVisible()||!password->property("text").toString().isEmpty()||
+            !access->property("state").toMap().value("loggedIn").toBool())return false;
+    if(!item->property("hasDevice").toBool())return false;
+    auto* remove=item->findChild<QObject*>(QStringLiteral("workbenchRemoveDevice"));
+    auto* confirm=item->findChild<QObject*>(QStringLiteral("workbenchConfirmRemoveDevice"));
+    if(!remove||!confirm||!QMetaObject::invokeMethod(remove,"clicked"))return false;
+    QTest::qWait(100);
+    if(!QMetaObject::invokeMethod(confirm,"clicked"))return false;
+    QTest::qWait(100);
+    if(item->property("hasDevice").toBool())return false;
+    if(!QMetaObject::invokeMethod(add,"open"))return false;
+    QTest::qWait(150);
+    if(!address->property("text").toString().isEmpty())return false;
+    address->setProperty("text",QStringLiteral("100.64.0.23"));
+    if(!window->grabWindow().save(directory.filePath(QStringLiteral("manual-address.png"))))return false;
+    QMetaObject::invokeMethod(add,"close");
+    if(item->findChild<QObject*>(QStringLiteral("workbenchPairing")))return false;
+    qInfo("Account UI passed first login, password clearing, compact layout, manual address and absence of PIN screen (synthetic transport)");
     return true;
 }
 
 // Linked only into the verification build. It drives the same workbench entry point as the primary button.
+bool checkWorkbenchWindows(QQuickWindow* main, QObject* item, const QString& directory);
 void startWorkbenchProbe(QObject* root)
 {
     const QString requested = qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR");
@@ -282,6 +349,64 @@ void startWorkbenchProbe(QObject* root)
         return;
     }
 
+    if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLIPBOARD")) {
+        QSaveFile certificate(directory.filePath(QStringLiteral("client.crt")));
+        const auto pem=IdentityManager::get()->getCertificate();
+        if(!certificate.open(QIODevice::WriteOnly)||certificate.write(pem)!=pem.size()||!certificate.commit()){QCoreApplication::exit(1);return;}
+        auto* wait=new QTimer(window);wait->setInterval(100);
+        QObject::connect(wait,&QTimer::timeout,window,[wait,directory]{
+            QFile portFile(directory.filePath(QStringLiteral("port.txt")));if(!portFile.open(QIODevice::ReadOnly))return;
+            bool valid=false;const int port=portFile.readAll().trimmed().toInt(&valid);if(!valid||port<1029||port>65514){QCoreApplication::exit(1);return;}
+            wait->stop();
+            bool passed=PeerServices::verificationClipboard(directory.filePath(QStringLiteral("server.crt")),port,true);
+            QFile mode(directory.filePath(QStringLiteral("malformed")));if(!mode.open(QIODevice::WriteOnly)){QCoreApplication::exit(1);return;}mode.close();
+            passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("server.crt")),port,false);
+            passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("client.crt")),port,false);
+            qInfo(passed?"PASS real pinned/mutually authenticated HTTPS clipboard client: 13.6 MB Unicode/emoji/newline text reconstructed without truncation; malformed transfer rejected; OS clipboard untouched":"HTTPS clipboard verification failed");
+            QCoreApplication::exit(passed?0:1);
+        });wait->start();return;
+    }
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS")) {
+        QTimer::singleShot(600, window, [window,item,directory] {
+            const bool passed = checkWorkbenchWindows(window,item,directory.absolutePath());
+            if (!passed) qCritical("Independent window verification failed");
+            QCoreApplication::exit(passed ? 0 : 1);
+        });
+        return;
+    }
+    if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_REAL_HELPER")) {
+        QTimer::singleShot(600,window,[window,item,directory] {
+            const auto waitFor=[](auto condition){QElapsedTimer timer;timer.start();while(!condition()&&timer.elapsed()<20000)QTest::qWait(50);return condition();};
+            auto* access=item->findChild<LocalAccess*>(QStringLiteral("workbenchAccount"));
+            auto* name=item->findChild<QObject*>(QStringLiteral("workbenchUsername"));
+            auto* password=item->findChild<QObject*>(QStringLiteral("workbenchPassword"));
+            auto* submit=item->findChild<QObject*>(QStringLiteral("workbenchLoginSubmit"));
+            bool passed=access&&name&&password&&submit&&waitFor([&]{return !access->busy()&&access->verificationProcessId()>0;});
+            if(passed){
+                name->setProperty("text",QStringLiteral("fixture-peer-account"));
+                password->setProperty("text",QStringLiteral("synthetic-long-password"));
+                passed=QMetaObject::invokeMethod(submit,"clicked")&&waitFor([&]{return !access->busy()&&access->state().value("loggedIn").toBool();});
+            }
+            if(passed){
+                const auto previous=access->verificationProcessId();access->verificationCrashHelper();
+                passed=waitFor([&]{return access->verificationProcessId()>0&&access->verificationProcessId()!=previous&&!access->busy();})
+                    &&access->state().value("loggedIn").toBool()&&!access->state().value("online").toBool()
+                    &&access->state().value("username").toString()==QStringLiteral("fixture-peer-account")
+                    &&password->property("text").toString().isEmpty();
+            }
+            qInfo(passed?"PASS real packaged helper login, forced-helper-exit recovery and DPAPI automatic login; engine deliberately absent, no backend started":"Real packaged helper verification failed");
+            QCoreApplication::exit(passed?0:1);
+        });
+        return;
+    }
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLOSE")) {
+        QTimer::singleShot(600, window, [window, item, directory] {
+            const bool passed = checkCloseConfirmation(window, item, directory);
+            if (!passed) qCritical("Close confirmation verification failed");
+            QCoreApplication::exit(passed ? 0 : 1);
+        });
+        return;
+    }
     if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ENTRY")) {
         QTimer::singleShot(600, window, [window, item, directory] {
             QCoreApplication::exit(checkApplicationEntry(window,item,directory) ? 0 : 1);

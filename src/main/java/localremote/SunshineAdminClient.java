@@ -31,7 +31,7 @@ final class SunshineAdminClient {
     record CaptureState(PrivacyState privacy,String canvasPick) {
         PhysicalCapture capture(){return privacy.capture();}
     }
-    record PendingPairing(String id, String name, String address) {}
+    record PendingPairing(String id, String name, String address,String certificate) {}
     record Client(String id, String name, boolean enabled) {}
     record Devices(List<PendingPairing> pending, List<Client> clients) {}
 
@@ -41,6 +41,7 @@ final class SunshineAdminClient {
         CSRF("GET", "/api/csrf-token"),
         PHYSICAL_CAPTURE("GET", "/api/jrc/physical-capture", 900),
         PRIVACY_AUTHORIZATION("POST", "/api/jrc/privacy-authorization", 900),
+        PRIVACY_STATE("POST", "/api/jrc/privacy-state", 500),
         APPROVE("POST", "/api/pin", 13000),
         DECLINE("DELETE", "/api/pin"),
         DISABLE("POST", "/api/clients/update"),
@@ -111,6 +112,13 @@ final class SunshineAdminClient {
         return result;
     }
 
+    void reportPrivacy(SunshineManagedProfile.Instance instance,PhysicalCapture scope,long grant,long request,String phase)throws IOException{
+        if(!phase.matches("off|starting|on|stopping|failed"))throw new IOException("隐私屏状态无效。");
+        var body=Json.stringify(Map.of("session",scope.session(),"captureEpoch",scope.epoch(),"grant",grant,"request",request,"phase",phase)).getBytes(StandardCharsets.UTF_8);
+        var data=object(request(instance,Route.PRIVACY_STATE,csrf(instance),body));
+        if(!Boolean.TRUE.equals(data.get("status")))throw new IOException("隐私屏状态回报已过期。");
+    }
+
     Devices devices(SunshineManagedProfile.Instance instance) throws IOException {
         var pending = new ArrayList<PendingPairing>();
         for (Object value : rows(object(request(instance, Route.PENDING, null, null)), "pairings")) {
@@ -118,7 +126,8 @@ final class SunshineAdminClient {
                     || !(row.get("name") instanceof String name) || !(row.get("address") instanceof String address)) {
                 throw new IOException("配对请求格式无效。");
             }
-            pending.add(new PendingPairing(id, name, address));
+            String certificate=row.get("certificate") instanceof String fingerprint&&fingerprint.matches("[A-Fa-f0-9]{64}")?fingerprint.toLowerCase(java.util.Locale.ROOT):"";
+            pending.add(new PendingPairing(id, name, address,certificate));
         }
         return new Devices(List.copyOf(pending), clients(instance));
     }

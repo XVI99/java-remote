@@ -8,6 +8,9 @@
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCryptographicHash>
+#include <QTimer>
+#include "backend/identitymanager.h"
 
 class LocalAccess : public QObject {
     Q_OBJECT
@@ -34,6 +37,7 @@ public:
                     return;
                 }
                 values = response.object().toVariantMap();
+                failures=0;
                 waiting = false;
                 emit changed();
             }
@@ -45,12 +49,18 @@ public:
         connect(&process, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this, [this] {
             waiting = false;
             values.insert(QStringLiteral("running"),false);
+            values.insert(QStringLiteral("online"),false);
             values.insert(QStringLiteral("message"),QStringLiteral("本机访问已停止"));
             emit changed();
+            if(!shuttingDown && QFileInfo(process.program()).isFile()) {
+                const int delay=qMin(30000,1000 << qMin(failures++,5));
+                QTimer::singleShot(delay,this,[this] { if(!shuttingDown)initialize(); });
+            }
         });
     }
 
     ~LocalAccess() override {
+        shuttingDown=true;
         process.closeWriteChannel();
         if (process.state() != QProcess::NotRunning && !process.waitForFinished(1200)) {
             process.kill();
@@ -62,6 +72,13 @@ public:
     bool busy() const { return waiting; }
 
     Q_INVOKABLE void initialize() {
+#ifdef JRC_WORKBENCH_VERIFICATION
+        if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DIR")&&!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_REAL_HELPER")) {
+            values={{"ok",true},{"loggedIn",!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ACCOUNT")},
+                    {"network",QStringLiteral("合成网络状态")}};
+            emit changed();return;
+        }
+#endif
         if (process.state() != QProcess::NotRunning) return;
         const QDir client(QCoreApplication::applicationDirPath());
         QString program = QDir::cleanPath(client.absoluteFilePath("../JavaRemote.exe"));
@@ -76,14 +93,34 @@ public:
     }
 
     Q_INVOKABLE bool request(QVariantMap arguments) {
+#ifdef JRC_WORKBENCH_VERIFICATION
+        if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DIR")&&!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_REAL_HELPER")) {
+            const auto command=arguments.value("command").toString();
+            if(command==QStringLiteral("login")) {
+                values.insert("loggedIn",true);values.insert("username",arguments.value("username"));
+                values.insert("accountDevices",QVariantList{QVariantMap{{"id",QStringLiteral("33333333-3333-4333-8333-333333333333")},
+                    {"name",QStringLiteral("合成离线设备")},{"address",QStringLiteral("100.64.0.23")},{"port",47989},{"online",false}}});
+            } else if(command==QStringLiteral("account-remove")) {
+                values.insert("accountDevices",QVariantList{});
+            } else if(command==QStringLiteral("logout")) values.insert("loggedIn",false);
+            if(command!=QStringLiteral("status")) emit changed();
+            return true;
+        }
+#endif
         if (waiting || process.state() != QProcess::Running) return false;
+        if(arguments.value("command")==QStringLiteral("pair-peer"))
+            arguments.insert("certificate",QString::fromLatin1(QCryptographicHash::hash(IdentityManager::get()->getCertificate(),QCryptographicHash::Sha256).toHex()));
         auto data = QJsonDocument(QJsonObject::fromVariantMap(arguments)).toJson(QJsonDocument::Compact);
         data.append('\n');
-        if (data.size() > 4096 || process.write(data) != data.size()) return false;
+        if (data.size() > 16384 || process.write(data) != data.size()) return false;
         waiting = true;
         emit changed();
         return true;
     }
+#ifdef JRC_WORKBENCH_VERIFICATION
+    qint64 verificationProcessId() const {return process.processId();}
+    void verificationCrashHelper() {process.kill();}
+#endif
 
 signals:
     void changed();
@@ -92,6 +129,7 @@ private:
     void fail(const QString& message) {
         waiting = false;
         values.insert(QStringLiteral("running"),false);
+        values.insert(QStringLiteral("online"),false);
         values.insert(QStringLiteral("message"),message);
         emit changed();
     }
@@ -99,4 +137,6 @@ private:
     QByteArray buffer;
     QVariantMap values;
     bool waiting = false;
+    bool shuttingDown=false;
+    int failures=0;
 };

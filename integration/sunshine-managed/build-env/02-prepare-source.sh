@@ -39,12 +39,14 @@ declare -A PATCH_SHA=(
   ["0013-canvas-point-selection.patch"]="4c7a2009098b9d5d4cea54455ed450e5b7e6f3e6b5d309a0b88b7ba4684618e6"
   ["0014-pace-fixed-physical-display.patch"]="1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"
   ["0015-reconnect-after-display-switch.patch"]="6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"
+  ["0016-desktop-services.patch"]="9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"
 )
 ORDER=("0001-jrc-managed-mode.patch" "0002-build-skip-wix-without-dotnet-sdk.patch" "0003-fail-closed-launch.patch"
   "0004-require-effective-managed-mode.patch" "0005-stable-display-target.patch" "0006-direct-desktop-canvas.patch"
   "0007-physical-capture-lease.patch" "0008-managed-privacy-requests.patch" "0009-owned-virtual-display.patch"
   "0010-virtual-display-privacy.patch" "0011-retire-canvas-input.patch" "0012-canvas-control-heartbeat.patch"
-  "0013-canvas-point-selection.patch" "0014-pace-fixed-physical-display.patch" "0015-reconnect-after-display-switch.patch")
+  "0013-canvas-point-selection.patch" "0014-pace-fixed-physical-display.patch" "0015-reconnect-after-display-switch.patch"
+  "0016-desktop-services.patch")
 
 if [ -e "$SRC/.git" ]; then
   echo "source tree exists: $SRC"

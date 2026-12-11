@@ -24,6 +24,8 @@ final class SunshinePrivacy implements AutoCloseable {
         final WorkerBridge.PrivacyFeed feed;
         final PrivacyController guard;
         long appliedRequest;
+        long reportedAt;
+        String reportedPhase="";
 
         Attempt(SunshineBackend.PrivacyBinding binding,long grant,WorkerBridge.PrivacyFeed feed,PrivacyController guard){
             this.binding=binding;
@@ -135,6 +137,18 @@ final class SunshinePrivacy implements AutoCloseable {
                 guard.sustain(observed.feed);
             }
         }
+        String phase;
+        long request;
+        synchronized(this){
+            if(closed||active!=observed)return;
+            phase=observed.guard.view().phase().name().toLowerCase(java.util.Locale.ROOT);
+            if(System.nanoTime()-observed.reportedAt<TimeUnit.SECONDS.toNanos(1)&&phase.equals(observed.reportedPhase))return;
+            request=observed.appliedRequest;
+        }
+        try{
+            backend.reportPrivacy(observed.binding,observed.grant,request,phase);
+            synchronized(this){observed.reportedAt=System.nanoTime();observed.reportedPhase=phase;}
+        }catch(IOException|RuntimeException unavailable){/* A stale/missing acknowledgement is presented as unknown, never as enabled. */}
     }
 
     synchronized void revoke(){withdraw("已撤销本次防窥授权");}

@@ -68,6 +68,38 @@ final class TailscaleStatus {
         }
     }
 
+    static List<String> peers() {
+        if(!NativeDisplays.supportsPlatform())return List.of();
+        try {
+            Path cli=readService().cli();
+            if(cli==null&&System.getenv("ProgramFiles")!=null)cli=localClient(Path.of(System.getenv("ProgramFiles"),"Tailscale","tailscale.exe"));
+            if(cli==null)return List.of();
+            Process process=new ProcessBuilder(cli.toString(),"status","--json","--peers=true")
+                    .directory(cli.getParent().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            var output=new FutureTask<>(()->{try(var stream=process.getInputStream()){return stream.readNBytes(2*1024*1024+1);}});
+            WorkerBridge.daemon("tailscale-peers-output").newThread(output).start();
+            try {
+                if(!process.waitFor(3,TimeUnit.SECONDS)||process.exitValue()!=0)return List.of();
+                byte[] bytes=output.get(1,TimeUnit.SECONDS);
+                return bytes.length>2*1024*1024?List.of():parsePeers(new String(bytes,StandardCharsets.UTF_8));
+            }finally{if(process.isAlive())process.destroyForcibly();output.cancel(true);}
+        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return List.of();}
+        catch(Exception|LinkageError unavailable){return List.of();}
+    }
+
+    static List<String> parsePeers(String response) {
+        try {
+            var data=Json.object(response);
+            if(!"Running".equals(data.get("BackendState"))||!(data.get("Peer") instanceof Map<?,?> peers))return List.of();
+            var addresses=new java.util.LinkedHashSet<String>();
+            for(var value:peers.values())if(value instanceof Map<?,?> peer&&Boolean.TRUE.equals(peer.get("Online"))
+                    &&peer.get("TailscaleIPs") instanceof List<?> ips){
+                for(var ip:ips)if(ip instanceof String address&&AccountDevices.tailscale(address)&&addresses.size()<256)addresses.add(address);
+            }
+            return List.copyOf(addresses);
+        }catch(IllegalArgumentException invalid){return List.of();}
+    }
+
     private static Result readStatus(Path cli) throws IOException {
         Process process = new ProcessBuilder(cli.toString(), "status", "--json", "--peers=false")
                 .directory(cli.getParent().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();

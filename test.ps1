@@ -11,7 +11,7 @@ $tests = Join-Path $PSScriptRoot 'build\test-classes'
 New-Item -ItemType Directory -Force $tests | Out-Null
 $suites = @('CoreTest', 'NetworkBridgeTest', 'PrivacyControllerTest', 'TailnetRtcCandidatesTest', 'NativeVideoCheckTest', 'DesktopVideoProfileTest', 'DesktopVideoSessionTest', 'CaptureModeLifecycleTest', 'TailscaleStatusTest', 'SunshineCredentialsTest', 'SunshineManagedProfileTest', 'SunshineBackendTest', 'SunshineDevicesTest', 'SunshineWindowsJobTest')
 $suites += @('VirtualDisplaySessionTest', 'VirtualDisplayChannelTest', 'VirtualDisplayModeTest', 'VirtualDisplayHeadlessTest',
-    'VirtualDisplayPrivacyTest')
+    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest')
 $compileSuites = $suites + @('SunshineTestFixture') # shared fixture, no main()
 $testSources = $compileSuites | ForEach-Object { Join-Path $PSScriptRoot ('src\test\java\localremote\' + $_ + '.java') }
 & javac -encoding UTF-8 --release 17 -cp $classes -d $tests @testSources

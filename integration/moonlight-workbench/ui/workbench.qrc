@@ -1,6 +1,8 @@
 <RCC>
     <qresource prefix="/jrc">
+        <file>app-icon.png</file>
         <file>Workbench.qml</file>
+        <file>RemoteViewer.qml</file>
         <file>LocalAccessPane.qml</file>
         <file>WorkbenchSelect.qml</file>
         <file>GlassPane.qml</file>

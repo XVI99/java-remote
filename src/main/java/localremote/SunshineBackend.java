@@ -302,6 +302,9 @@ final class SunshineBackend implements AutoCloseable {
     void revokePrivacy(PrivacyBinding binding,long grant)throws IOException {
         if(ownsPrivacyBinding(binding))admin.privacyAuthorization(binding.instance(),binding.scope(),grant);
     }
+    void reportPrivacy(PrivacyBinding binding,long grant,long request,String phase)throws IOException{
+        if(runningPrivacyBinding(binding))admin.reportPrivacy(binding.instance(),binding.scope(),grant,request,phase);
+    }
 
     CompletableFuture<SunshineAdminClient.Devices> devices() throws IOException {
         return manageDevices(admin::devices);
