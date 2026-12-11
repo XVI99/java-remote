@@ -107,6 +107,10 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
 
     replace("app.pro", "    TARGET = Moonlight", "    TARGET = JavaRemoteClient")
     replace("app.pro", "    resources.qrc \\", "    workbench/workbench.qrc \\\n    resources.qrc \\")
+    pending[app / "app.pro"] = content("app.pro") + "\nHEADERS += workbench/LocalAccess.hpp\n"
+    replace("main.cpp", "#include <QQmlApplicationEngine>", '#include "workbench/LocalAccess.hpp"\n#include <QQmlApplicationEngine>')
+    replace("main.cpp", '    qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");',
+            '    qmlRegisterType<LocalAccess>("JavaRemoteLocal", 1, 0, "LocalAccess");\n    qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");')
     replace("main.cpp", 'setOrganizationName("Moonlight Game Streaming Project")', 'setOrganizationName("JavaRemote")')
     replace("main.cpp", 'setOrganizationDomain("moonlight-stream.com")', 'setOrganizationDomain("javaremote.local")')
     replace("main.cpp", 'setApplicationName("Moonlight")', 'setApplicationName("JavaRemoteClient")')

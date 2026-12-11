@@ -7,9 +7,18 @@ param(
     [switch]$AllowPublic,
     [string]$OnlineProxy = 'http://127.0.0.1:7890',
     [string]$Token = '',
-    [switch]$NoLockout
+    [switch]$NoLockout,
+    [switch]$LegacyWeb,
+    [string]$AppDirectory
 )
 $ErrorActionPreference = 'Stop'
+if (-not $LegacyWeb -and @($PSBoundParameters.Keys | Where-Object { $_ -ne 'AppDirectory' }).Count -eq 0) {
+    if (-not $AppDirectory) { $AppDirectory = Join-Path $PSScriptRoot 'dist\JavaRemoteApp\JavaRemote' }
+    $application = Join-Path $AppDirectory 'JavaRemote.exe'
+    if (-not (Test-Path -LiteralPath $application)) { throw '请先运行 build-app.ps1 构建完整应用。' }
+    Start-Process -FilePath $application -WorkingDirectory $AppDirectory -WindowStyle Normal
+    exit 0
+}
 if ([bool]$Online -ne [bool]$AllowPublic) { throw 'Online mode requires -Online and -AllowPublic together.' }
 if ($Online -and $BindAddress -ne '127.0.0.1') { throw 'Online mode backend must bind 127.0.0.1.' }
 if ($Online -and -not (Test-Path (Join-Path $PSScriptRoot 'dist\network-helper.exe'))) { throw 'Missing network helper. Run build.ps1 -WithNetwork first.' }

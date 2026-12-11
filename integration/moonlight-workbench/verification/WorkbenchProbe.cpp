@@ -210,6 +210,58 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     return true;
 }
 
+static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDir& directory)
+{
+    auto* appearance = item->findChild<QObject*>(QStringLiteral("workbenchAppearance"));
+    auto* add = item->findChild<QObject*>(QStringLiteral("workbenchAddDevice"));
+    auto* address = item->findChild<QObject*>(QStringLiteral("workbenchHostAddress"));
+    auto* local = item->findChild<QObject*>(QStringLiteral("workbenchLocalAccess"));
+    auto* ownAddress = item->findChild<QObject*>(QStringLiteral("localAccessAddress"));
+    if (!appearance || !add || !address || !local || !ownAddress) return false;
+    appearance->setProperty("followSystem",false);
+    QTest::qWait(300);
+    if (!window->grabWindow().save(directory.filePath(QStringLiteral("application.png")))) return false;
+    if (!QMetaObject::invokeMethod(add,"open")) return false;
+    QTest::qWait(300);
+    if (!address->property("text").toString().isEmpty()) return false;
+    address->setProperty("text",QStringLiteral("100.64.0.23"));
+    if (address->property("text").toString() != QStringLiteral("100.64.0.23")) return false;
+    if (!window->grabWindow().save(directory.filePath(QStringLiteral("manual-address.png")))) return false;
+    address->setProperty("text",QString());
+    QMetaObject::invokeMethod(add,"close");
+    QMetaObject::invokeMethod(local,"open");
+    QTest::qWait(3500);
+    if (!ownAddress->property("text").toString().isEmpty()) return false;
+    if (!window->grabWindow().save(directory.filePath(QStringLiteral("local-access.png")))) return false;
+    QMetaObject::invokeMethod(local,"close");
+    const QString remote = qEnvironmentVariable("JRC_WORKBENCH_VERIFY_REMOTE");
+    if (!remote.isEmpty()) {
+        QMetaObject::invokeMethod(add,"open");
+        QTest::qWait(200);
+        address->setProperty("text",remote);
+        QMetaObject::invokeMethod(item,"addDevice");
+        for (int attempt=0; attempt<50 && !item->property("hasDevice").toBool(); ++attempt) QTest::qWait(200);
+        if (!item->property("hasDevice").toBool()) return false;
+        auto* remove = item->findChild<QQuickItem*>(QStringLiteral("workbenchRemoveDevice"));
+        auto* dialog = item->findChild<QObject*>(QStringLiteral("workbenchRemoveDeviceConfirm"));
+        auto* confirm = item->findChild<QQuickItem*>(QStringLiteral("workbenchConfirmRemoveDevice"));
+        if (!remove || !dialog || !confirm) return false;
+        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(remove));
+        QTest::qWait(250);
+        if (!dialog->property("visible").toBool()) return false;
+        QMetaObject::invokeMethod(dialog,"close");
+        if (!item->property("hasDevice").toBool()) return false;
+        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(remove));
+        QTest::qWait(250);
+        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,centerInWindow(confirm));
+        QTest::qWait(250);
+        if (item->property("hasDevice").toBool() || dialog->property("visible").toBool()) return false;
+        qInfo("JavaRemote added the remote Windows device and removed its local saved entry after confirmation");
+    }
+    qInfo("JavaRemote native workbench accepts a manually entered remote address and shows local access in the same app");
+    return true;
+}
+
 // Linked only into the verification build. It drives the same workbench entry point as the primary button.
 void startWorkbenchProbe(QObject* root)
 {
@@ -230,6 +282,12 @@ void startWorkbenchProbe(QObject* root)
         return;
     }
 
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ENTRY")) {
+        QTimer::singleShot(600, window, [window, item, directory] {
+            QCoreApplication::exit(checkApplicationEntry(window,item,directory) ? 0 : 1);
+        });
+        return;
+    }
     if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_SETTINGS")) {
         QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
         QTimer::singleShot(600, window, [window, item, directory] {

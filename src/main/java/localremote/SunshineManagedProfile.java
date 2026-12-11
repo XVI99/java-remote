@@ -270,6 +270,27 @@ final class SunshineManagedProfile {
 
     record PhysicalDisplayChange(String target, String revision, String receipt) {}
 
+    static Instance rebind(Instance expected,String address,int port)throws IOException{
+        validateBind(address);
+        if(port<1029||port>65514)throw invalid("端口需在 1029 到 65514 之间。");
+        try(var lease=SunshineOwnedProcess.claimInstance(expected)){
+            expected.revalidate();
+            String revision=UUID.randomUUID().toString();
+            Path cfg=expected.root().resolve("config");
+            Path config=selectedConfigPath(cfg,revision);
+            byte[] content=selectedConfiguration(cfg,address,port,expected.id(),
+                    displayTargetSetting(expected.displayTarget()),revision).getBytes(StandardCharsets.UTF_8);
+            var receipt=Json.object(new String(readReceipt(expected.root().resolve(RECEIPT)),StandardCharsets.UTF_8));
+            receipt.put("bindAddress",address);
+            receipt.put("port",port);
+            receipt.put("displayRevision",revision);
+            receipt.put("configSha256",sha256(content));
+            publishDisplayFile(cfg,config,content);
+            publishDisplayFile(cfg,expected.root().resolve(RECEIPT),Json.stringify(receipt).getBytes(StandardCharsets.UTF_8));
+            return load(expected.root());
+        }
+    }
+
     static PhysicalDisplayChange planPhysicalDisplayChange(Instance expected, String target) throws IOException {
         requirePhysicalDisplayChange(expected, target);
         String revision = UUID.randomUUID().toString();

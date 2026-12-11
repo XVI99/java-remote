@@ -81,6 +81,10 @@ public final class DesktopLauncher {
     private volatile boolean closing;
 
     public static void main(String[] args) {
+        if(args.length==1&&"--workbench-local-access".equals(args[0])){
+            WorkbenchLocalAccess.run();
+            return;
+        }
         if (args.length > 0 && (VirtualDisplayBroker.OPTION.equals(args[0]) || VirtualDisplayBroker.STAGE_OPTION.equals(args[0]))) {
             System.exit(VirtualDisplayBroker.runHelper(args));
             return;
@@ -109,11 +113,25 @@ public final class DesktopLauncher {
         } else {
             resume = null;
         }
+        boolean hostMode=args.length==1&&"--host".equals(args[0]);
+        boolean legacyMode=args.length==1&&"--legacy-launcher".equals(args[0]);
+        if(resume==null&&!hostMode&&!legacyMode){
+            try{
+                launchWorkbench();
+            }catch(IOException failure){
+                JOptionPane.showMessageDialog(null,failure.getMessage(),"JavaRemote",JOptionPane.ERROR_MESSAGE);
+            }
+            return;
+        }
         SwingUtilities.invokeLater(() -> {
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (ReflectiveOperationException | javax.swing.UnsupportedLookAndFeelException ignored) {
                 // Keep Swing's default look and feel.
+            }
+            if(hostMode){
+                new SunshineManagedDialog((java.awt.Frame)null).setVisible(true);
+                return;
             }
             DesktopLauncher launcher = new DesktopLauncher();
             launcher.loadProfile();
@@ -124,6 +142,14 @@ public final class DesktopLauncher {
                 dialog.setVisible(true);
             }
         });
+    }
+
+    private static void launchWorkbench()throws IOException{
+        Path application=SunshineRecovery.AppImage.locate().launcher().getParent();
+        Path client=application.resolve("Client/JavaRemoteClient.exe");
+        if(!Files.isRegularFile(client))client=application.getParent().resolve("Client/JavaRemoteClient.exe");
+        if(!Files.isRegularFile(client))throw new IOException("工作台文件缺失，请使用完整应用包，或运行 build-app.ps1 构建。");
+        new ProcessBuilder(client.toString()).directory(client.getParent().toFile()).start();
     }
 
     private DesktopLauncher() {

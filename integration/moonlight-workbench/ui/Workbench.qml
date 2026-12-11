@@ -373,6 +373,12 @@ Rectangle {
                 spacing: uiTheme.gap
 
                 SheetTitle { text: "JavaRemote"; Layout.bottomMargin: 12 }
+                Action {
+                    objectName: "workbenchOpenHost"
+                    text: "允许本机被连接"
+                    Layout.fillWidth: true
+                    onClicked: localAccessSheet.open()
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -499,7 +505,7 @@ Rectangle {
 
                 Title {
                     Layout.fillWidth: true
-                    text: workbench.hasDevice ? workbench.selection.name : "连接到一台电脑"
+                    text: workbench.hasDevice ? workbench.selection.name : "连接另一台电脑"
                     font.pixelSize: uiTheme.fontSize(22)
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
@@ -508,7 +514,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.maximumWidth: 420
                     horizontalAlignment: Text.AlignHCenter
-                    text: !workbench.hasDevice ? "输入主机的 Tailscale IPv4，配对后开始观看。"
+                    text: !workbench.hasDevice ? "填写另一台电脑的 Tailscale IP，并在对方确认配对。"
                           : workbench.selection.unknown ? "正在检测设备是否可达。"
                           : !workbench.selection.online ? "设备离线。主机恢复后可重新连接。"
                           : !workbench.selection.paired ? "在主机上确认四位配对码，即可授权此设备。"
@@ -536,6 +542,17 @@ Rectangle {
                         text: "请求 " + StreamingPreferences.height + "p  ·  " + StreamingPreferences.fps
                               + " 帧/秒  ·  " + (StreamingPreferences.bitrateKbps / 1000).toFixed(1) + "\u00a0Mbps"
                         wrapMode: Text.WordWrap
+                    }
+                    Action {
+                        objectName: "workbenchRemoveDevice"
+                        text: "移除设备"
+                        visible: workbench.hasDevice
+                        enabled: !workbench.connecting && !workbench.reconnecting && workbench.pairingId === ""
+                        onClicked: {
+                            removeSheet.deviceId = workbench.selectedId
+                            removeSheet.deviceName = workbench.selection.name || "此设备"
+                            removeSheet.open()
+                        }
                     }
                     Action {
                         primary: !workbench.reconnecting && !workbench.connecting
@@ -589,8 +606,8 @@ Rectangle {
                 id: hostField
                 objectName: "workbenchHostAddress"
                 Layout.fillWidth: true
-                placeholderText: "Tailscale IPv4 或 127.0.0.1:47989"
-                Accessible.name: "主机地址"
+                placeholderText: "输入对端的 Tailscale IP，可附加端口"
+                Accessible.name: "对端 Tailscale IP 地址"
                 palette.text: workbench.ink
                 palette.placeholderText: workbench.secondary
                 palette.highlight: uiTheme.selection
@@ -615,6 +632,46 @@ Rectangle {
                 text: workbench.adding ? "正在检测" : "添加设备"
                 onClicked: workbench.addDevice()
             }
+        }
+    }
+
+    Sheet {
+        id: removeSheet
+        objectName: "workbenchRemoveDeviceConfirm"
+        property string deviceId: ""
+        property string deviceName: ""
+        contentItem: ColumnLayout {
+            spacing: 12
+            SheetTitle { text: "移除设备" }
+            Note { Layout.fillWidth: true; text: "从本机列表中移除“" + removeSheet.deviceName + "”？" }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Action { text: "取消"; onClicked: removeSheet.close() }
+                Action {
+                    objectName: "workbenchConfirmRemoveDevice"
+                    text: "移除"
+                    primary: true
+                    onClicked: {
+                        const device = computers.workbenchDevice(removeSheet.deviceId)
+                        if (device.row !== undefined && device.id === removeSheet.deviceId) {
+                            computers.deleteComputer(device.row)
+                            workbench.selectedId = ""
+                            workbench.refreshSelection()
+                        }
+                        removeSheet.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Sheet {
+        id: localAccessSheet
+        objectName: "workbenchLocalAccess"
+        width: Math.min(620, workbench.width - 32)
+        contentItem: LocalAccessPane {
+            theme: uiTheme
+            active: localAccessSheet.visible
         }
     }
 
