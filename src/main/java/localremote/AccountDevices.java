@@ -43,10 +43,12 @@ final class AccountDevices {
                 ||!(row.get("address") instanceof String address)||!tailscale(address)
                 ||!(row.get("port") instanceof Long port)||port<1029||port>65514
                 ||!(row.get("certificate") instanceof String certificate)||!certificate.matches("[a-f0-9]{64}")
-                ||!(row.get("seen") instanceof Long seen)||seen<0||seen>now+30_000)throw new IOException("账号设备信息无效。");
+                ||!(row.get("seen") instanceof Long seen)||seen<0||seen>=Long.MAX_VALUE-1)throw new IOException("账号设备信息无效。");
         try{UUID.fromString(id);}catch(IllegalArgumentException invalid){throw new IOException("账号设备标识无效。");}
+        // Gossip timestamps order signed account records; they do not establish liveness.
+        // Computers may have different wall clocks. Only direct() sets local online time.
         long revision=row.get("revision") instanceof Long version?version:0;
-        if(revision<0||revision>now+30_000)throw new IOException("设备列表版本无效。");
+        if(revision<0||revision>=Long.MAX_VALUE-1)throw new IOException("设备列表版本无效。");
         return new Device(id,name,address,port.intValue(),certificate,seen,Boolean.TRUE.equals(row.get("removed")),revision);
     }
     synchronized void merge(Object values,long now)throws IOException{

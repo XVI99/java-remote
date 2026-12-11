@@ -9,6 +9,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSaveFile>
+#include <QSignalSpy>
 #include <QStringList>
 #include <QStyleHints>
 #include <QTest>
@@ -386,6 +387,37 @@ void startWorkbenchProbe(QObject* root)
                 name->setProperty("text",QStringLiteral("fixture-peer-account"));
                 password->setProperty("text",QStringLiteral("synthetic-long-password"));
                 passed=QMetaObject::invokeMethod(submit,"clicked")&&waitFor([&]{return !access->busy()&&access->state().value("loggedIn").toBool();});
+            }
+            if(passed){
+                auto* sheet=item->findChild<QObject*>(QStringLiteral("workbenchLocalAccess"));
+                passed=sheet&&QMetaObject::invokeMethod(sheet,"open");
+                QTest::qWait(350);
+                const auto size=QSizeF(sheet->property("width").toDouble(),sheet->property("height").toDouble());
+                QSignalSpy busyChanges(access,&LocalAccess::busyChanged);
+                QSignalSpy stateChanges(access,&LocalAccess::stateChanged);
+                const auto origin=QPoint(sheet->property("x").toInt(),sheet->property("y").toInt());
+                const auto rectangle=QRect(origin,size.toSize()).adjusted(12,12,-12,-12);
+                const auto baseline=window->grabWindow().copy(rectangle).convertToFormat(QImage::Format_RGB32);
+                // Real Java pipe: polling must not disable controls, resize or flash the open popup.
+                for(int i=0;passed&&i<60;i++){
+                    QTest::qWait(100);
+                    passed=sheet->property("visible").toBool()&&!access->busy()
+                            &&size==QSizeF(sheet->property("width").toDouble(),sheet->property("height").toDouble());
+                    const auto frame=window->grabWindow().copy(rectangle).convertToFormat(QImage::Format_RGB32);
+                    int changedPixels=0;
+                    for(int y=0;y<frame.height();y++)for(int x=0;x<frame.width();x++)
+                        if(frame.pixel(x,y)!=baseline.pixel(x,y))++changedPixels;
+                    passed=passed&&frame.size()==baseline.size()&&changedPixels<frame.width()*frame.height()/10;
+                }
+                passed=passed&&busyChanges.isEmpty()&&stateChanges.size()<4;
+                if(passed){
+                    passed=access->request({{"command",QStringLiteral("status")}})&&!access->busy()
+                            &&access->request({{"command",QStringLiteral("privacy-off")}})&&access->busy()
+                            &&waitFor([&]{return !access->busy();});
+                }
+                if(passed)window->grabWindow().save(directory.filePath(QStringLiteral("account-polling.png")));
+                QMetaObject::invokeMethod(sheet,"close");
+                qInfo(passed?"PASS real status polling keeps account popup geometry and controls stable; interactive click queued during polling":"Account polling verification failed");
             }
             if(passed){
                 const auto previous=access->verificationProcessId();access->verificationCrashHelper();

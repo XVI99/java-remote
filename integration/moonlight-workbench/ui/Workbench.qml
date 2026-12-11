@@ -831,16 +831,18 @@ Rectangle {
         id: localAccessSheet
         objectName: "workbenchLocalAccess"
         width: Math.min(620, workbench.width - 32)
+        height: Math.min(Math.ceil(430 * appearance.textScale), workbench.height - 32)
         contentItem: ScrollView {
             id: localAccessScroll
-            implicitHeight: Math.min(localAccessPane.implicitHeight,
-                                      workbench.height - 2 * uiTheme.margin - 2 * localAccessSheet.padding)
-            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            // Reserve the scrollbar gutter, so wrapped text cannot toggle its own scrollbar.
+            contentWidth: Math.max(0, availableWidth - 14)
             contentHeight: localAccessPane.implicitHeight
             clip: true
             LocalAccessPane {
                 id: localAccessPane
-                width: localAccessScroll.availableWidth
+                width: localAccessScroll.contentWidth
                 theme: uiTheme
                 active: localAccessSheet.visible
                 access: workbench.accountAccess

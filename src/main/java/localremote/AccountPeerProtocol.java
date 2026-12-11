@@ -21,10 +21,12 @@ final class AccountPeerProtocol {
     AccountPeerProtocol(UserAccount account,Clock clock){this.account=account;this.clock=clock;}
 
     Request request(String address,String action,byte[] body)throws IOException{
+        return request(address,action,body,Long.toString(clock.millis()));
+    }
+    Request request(String address,String action,byte[] body,String timestamp)throws IOException{
         if(body.length>MAX_BODY)throw new IOException("设备信息过大。");
         byte[] random=new byte[24];new SecureRandom().nextBytes(random);
         String nonce=Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-        String timestamp=Long.toString(clock.millis());
         return new Request(nonce,timestamp,hex(account.sign("peer-request-v1",content(address,action,nonce,timestamp,body))),body);
     }
     synchronized boolean accept(String address,String action,String accountId,Request request)throws IOException{
@@ -39,6 +41,23 @@ final class AccountPeerProtocol {
         // A future timestamp remains replay-protected for its entire acceptance window.
         seen.put(request.nonce(),time+WINDOW);
         return true;
+    }
+    // Only a correctly signed request can obtain an authenticated clock correction.
+    boolean needsClockCorrection(String address,String action,String accountId,Request request)throws IOException{
+        if(request==null||request.timestamp()==null||request.nonce()==null||request.body()==null)return false;
+        long time;
+        try{time=Long.parseLong(request.timestamp());}catch(NumberFormatException invalid){return false;}
+        long now=clock.millis();
+        return time>=0&&(time<now-WINDOW||time>now+WINDOW)&&request.body().length<=MAX_BODY
+                &&request.nonce().matches("[A-Za-z0-9_-]{32}")&&account.id().equals(accountId)
+                &&account.verifies("peer-request-v1",content(address,action,request.nonce(),request.timestamp(),request.body()),unhex(request.proof()));
+    }
+    String clockProof(String address,String action,Request request,String time)throws IOException{
+        return hex(account.sign("peer-clock-v1",content(address,action,request.nonce(),request.proof(),time.getBytes(StandardCharsets.US_ASCII))));
+    }
+    boolean verifiesClock(String address,String action,Request request,String time,String proof)throws IOException{
+        if(time==null||!time.matches("[0-9]{1,16}"))return false;
+        return account.verifies("peer-clock-v1",content(address,action,request.nonce(),request.proof(),time.getBytes(StandardCharsets.US_ASCII)),unhex(proof));
     }
     String responseProof(String address,String action,Request request,byte[] body)throws IOException{
         return hex(account.sign("peer-response-v1",content(address,action,request.nonce(),request.proof(),body)));
