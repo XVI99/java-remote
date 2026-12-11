@@ -1,0 +1,365 @@
+<!doctype html>
+<!--
+Design preview only. Picker from emilkowalski/skills, snapshot
+fba220cc17cf5699e925e6b7eac006c36eed0d00; see LICENSE.emilkowalski.
+MIT License — Copyright (c) 2026 Emil Kowalski
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>连接区 · 三种方向 / LOCAL MOCK</title>
+<style id="product-styles">
+:root { color-scheme:light dark; font: 15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; font-optical-sizing:auto; --bg:#efefed; --surface:#fafaf9; --panel:#fff; --subtle:#f3f4f4; --text:#202628; --muted:#657074; --line:#dfe3e3; --accent:#28695f; --accent-soft:#e7f0ed; --on-accent:#fff; --ok:#277365; --warning:#8c611d; --warning-bg:#f9f0df; --error:#a34139; --shadow:0 20px 65px #1a292a10,0 2px 8px #1a292a08; --ease-out:cubic-bezier(.23,1,.32,1); }
+@media(prefers-color-scheme:dark) { :root:not([data-theme="light"]) { --bg:#161b1c; --surface:#1b2123; --panel:#222a2c; --subtle:#283134; --text:#eef1ef; --muted:#abb7b7; --line:#374244; --accent:#8bd0ba; --accent-soft:#293e37; --on-accent:#142e27; --ok:#8bd0ba; --warning:#e2bb78; --warning-bg:#3d3424; --error:#f2a59b; --shadow:0 20px 65px #0003,0 2px 8px #0002; } }
+:root[data-theme="dark"] { color-scheme:dark; --bg:#161b1c; --surface:#1b2123; --panel:#222a2c; --subtle:#283134; --text:#eef1ef; --muted:#abb7b7; --line:#374244; --accent:#8bd0ba; --accent-soft:#293e37; --on-accent:#142e27; --ok:#8bd0ba; --warning:#e2bb78; --warning-bg:#3d3424; --error:#f2a59b; --shadow:0 20px 65px #0003,0 2px 8px #0002; }
+:root[data-theme="light"] {color-scheme:light}
+* {box-sizing:border-box} body {margin:0;background:var(--bg);color:var(--text)} .lab button,.lab select,.lab input,.product button,.product input,.product select {font:inherit} .lab button,.product button {cursor:pointer} .lab button,.lab select,.product button,.product select,.product input {touch-action:manipulation} .product button {min-height:44px;border:0; color:inherit} .product button:disabled {cursor:not-allowed;opacity:.5} .lab button:focus-visible,.lab select:focus-visible,.product :is(button,input,select):focus-visible {outline:3px solid var(--accent);outline-offset:3px} .product button {transition:transform 120ms var(--ease-out)} .product button:active:not(:disabled),.lab button:active {transform:scale(.98)} .product button svg,.lab svg {pointer-events:none} svg.icon {width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round} .product .icon-lg {width:52px;height:52px;stroke-width:1.1}
+.lab {padding:20px max(24px,env(safe-area-inset-right)) 0 max(24px,env(safe-area-inset-left));max-width:1540px;margin:auto} .lab-top {display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-bottom:16px}.lab-title{font-size:14px;font-weight:650;letter-spacing:.02em}.lab-title small{font-size:11px;letter-spacing:.12em;font-weight:500;color:var(--muted);display:block;margin-top:2px}.lab-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.lab label{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)} .lab select{min-height:36px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;background:var(--surface);color:var(--text);max-width:190px} .lab button {min-height:36px;background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:5px 12px;font-size:12px}.mock-banner{display:flex;align-items:center;gap:10px;border:1px solid var(--line);background:var(--surface);padding:10px 14px;border-radius:10px;font-size:12px;color:var(--muted)} .mock-banner strong{white-space:nowrap;font-size:10px;letter-spacing:.07em;color:var(--accent);background:var(--accent-soft);border-radius:4px;padding:3px 6px}.lab-caption {display:flex;gap:24px;justify-content:space-between;color:var(--muted);font-size:12px;margin:16px 2px 12px}.lab-caption b {color:var(--text);font-weight:600}.lab-caption span:last-child{white-space:nowrap}.stage-wrap {padding:0 24px 110px;min-height:700px;overflow-x:auto}#stage {margin:auto;max-width:1440px}.product{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);min-height:740px;position:relative;isolation:isolate;overflow:hidden}.product[data-platform="tablet"]{max-width:1194px;margin:auto;min-height:820px;border-radius:24px}.product[data-orientation="portrait"]{max-width:820px;min-height:1010px}.window-bar {display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:59px;border-bottom:1px solid var(--line);padding:0 24px;font-size:12px;color:var(--muted)}.wordmark{display:flex;align-items:center;gap:9px;color:var(--text);font-size:14px;font-weight:650}.brand-mark{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border:1.5px solid var(--accent);border-radius:8px;color:var(--accent)}.brand-mark svg{width:16px;height:16px}.window-info{display:flex;align-items:center;gap:7px}.window-info svg{width:14px;height:14px}.product[data-platform="tablet"] .window-bar{padding-top:max(10px,env(safe-area-inset-top));min-height:68px}.product[data-platform="tablet"] {padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom)}.product h1,.product h2,.product h3,.product p{margin:0}.product h1{font-size:28px;line-height:1.3;letter-spacing:-.035em;font-weight:650}.product h2{font-size:20px;line-height:1.4;letter-spacing:-.02em;font-weight:630}.product h3{font-size:15px;font-weight:620}.product .muted{color:var(--muted)}.eyebrow {font-size:10px;font-weight:650;letter-spacing:.13em;text-transform:uppercase;color:var(--muted)}.primary,.secondary,.quiet,.danger-btn{display:inline-flex;justify-content:center;align-items:center;gap:9px;border-radius:9px;padding:10px 18px;font-weight:600!important;font-size:14px!important;background:var(--subtle)}.product .primary{background:var(--accent);color:var(--on-accent)}.product .secondary{background:var(--panel);border:1px solid var(--line)}.product .quiet {background:transparent;color:var(--muted)}.product .danger-btn{background:var(--warning-bg);color:var(--error)}.primary .icon{width:18px;height:18px}.icon-button{display:inline-flex;align-items:center;justify-content:center;min-width:44px;background:transparent;border-radius:8px}.badge {display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--ok);white-space:nowrap}.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.offline{color:var(--muted)}.badge.unpaired{color:var(--warning)}.badge.permission{color:var(--error)}.tag{display:inline-block;font-size:10px;padding:3px 7px;border:1px solid var(--line);border-radius:5px;color:var(--muted);white-space:nowrap}.device-glyph {color:var(--accent);display:grid;place-items:center;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 14%,transparent);border-radius:14px;width:58px;height:58px;flex:none}.device-glyph svg {width:30px;height:30px;stroke-width:1.35}.device-glyph.small{width:42px;height:42px;border-radius:10px}.device-glyph.small svg{width:24px;height:24px}.device-name{overflow-wrap:anywhere}.subcopy{font-size:13px;color:var(--muted);line-height:1.7}.section-heading{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-bottom:20px}.search {display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:0 11px;min-height:44px}.search svg{width:17px;height:17px;color:var(--muted)}.search input{width:100%;min-width:0;background:transparent;border:0;outline:0;color:var(--text);font-size:13px;min-height:42px}.search:focus-within {outline:2px solid var(--accent);outline-offset:2px}.search input:focus-visible{outline:none!important}.search input::placeholder{color:var(--muted)}.role-tabs{display:flex;background:var(--subtle);padding:4px;gap:4px;border-radius:10px}.role-tabs button{padding:7px 13px;background:transparent;border-radius:7px;font-size:12px;min-height:36px}.role-tabs button[aria-pressed="true"]{background:var(--panel);box-shadow:0 1px 3px #0000000c;color:var(--accent);font-weight:600}.safe-note{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--muted);line-height:1.7}.safe-note svg{width:16px;height:16px;flex:none;margin-top:2px}.app-footer{border-top:1px solid var(--line);padding:13px 24px;display:flex;justify-content:space-between;gap:16px;align-items:center;font-size:11px;color:var(--muted)}.app-footer .icon{width:14px;height:14px}.footer-note{display:flex;align-items:center;gap:7px}.hint-line{font-size:12px;color:var(--muted);margin-top:14px!important}.detail-rule{height:1px;background:var(--line);margin:24px 0}.status-note{padding:13px 15px;background:var(--subtle);border-radius:9px;font-size:12px;color:var(--muted);line-height:1.75}.status-note.warning{background:var(--warning-bg);color:var(--warning)}.facts{display:grid;grid-template-columns:1fr 1fr;gap:18px 30px}.fact dt{font-size:11px;color:var(--muted);margin-bottom:4px}.fact dd{margin:0;font-size:13px}.connection-actions{display:flex;align-items:center;gap:12px;margin-top:26px}.selected-ring{outline:2px solid var(--accent);outline-offset:2px}.empty{display:flex;min-height:330px;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:30px}.empty .icon-lg{color:var(--muted)}.empty p{max-width:330px}.empty .secondary{margin-top:8px}.empty.compact{min-height:230px}.host-panel{max-width:800px;padding:42px;margin:auto;min-height:620px}.host-heading{display:flex;justify-content:space-between;gap:24px;margin:24px 0}.host-row{display:flex;justify-content:space-between;gap:20px;align-items:center;padding:20px 0;border-bottom:1px solid var(--line)}.host-row p{font-size:12px;color:var(--muted);margin-top:4px}.host-row strong{font-weight:550;font-size:13px}.host-panel .status-note{margin-top:24px}.host-panel .tag{font-size:11px}.host-panel .role-tabs{max-width:360px}.host-panel>p{margin-top:10px}.toggle {min-width:52px!important;min-height:44px!important;background:transparent;display:flex;align-items:center;justify-content:center;padding:0}.toggle-track{width:42px;height:24px;border-radius:20px;background:var(--line);padding:3px}.toggle-track::after{content:"";display:block;width:18px;height:18px;background:var(--panel);border-radius:50%;box-shadow:0 1px 3px #0002;transform:translateX(0)}.toggle[aria-checked="true"] .toggle-track{background:var(--accent)}.toggle[aria-checked="true"] .toggle-track::after{background:var(--on-accent);transform:translateX(18px)}
+/* A — a persistent master/detail workstation, no staged reveal or card wall. */
+.workstation{display:grid;grid-template-columns:280px minmax(0,1fr);min-height:626px}.device-rail{padding:26px 16px 22px;border-right:1px solid var(--line);background:color-mix(in srgb,var(--subtle) 55%,var(--surface));display:flex;flex-direction:column;gap:20px}.rail-title{display:flex;justify-content:space-between;align-items:center;padding:0 8px}.rail-title h2{font-size:15px}.rail-title span{font-size:11px;color:var(--muted)}.device-list{display:flex;flex-direction:column;gap:5px}.device-row {display:flex;align-items:center;gap:12px;position:relative;text-align:left;width:100%;padding:13px 11px;background:transparent;border:1px solid transparent!important;border-radius:10px;min-height:83px!important}.device-row[aria-pressed="true"]{background:var(--panel);border-color:var(--line)!important;box-shadow:0 2px 5px #00000004}.device-row[aria-pressed="true"]::before{content:"";position:absolute;width:3px;height:26px;left:-1px;border-radius:3px;background:var(--accent)}.device-row .row-copy{min-width:0;flex:1}.device-row strong{display:block;font-size:13px;font-weight:620;line-height:1.55;margin-bottom:4px}.device-row .badge{font-size:11px}.device-row .device-glyph{background:transparent;border-color:var(--line);color:var(--muted)}.device-row[aria-pressed="true"] .device-glyph{background:var(--accent-soft);color:var(--accent);border-color:transparent}.rail-bottom{margin-top:auto;padding:8px}.rail-bottom .safe-note{font-size:11px}.work-content{padding:30px 40px}.work-content>.section-heading{margin-bottom:38px}.work-content .role-tabs{max-width:330px}.work-detail{max-width:690px;margin:auto}.detail-head{display:flex;gap:18px;align-items:center;margin-bottom:30px}.detail-head h1{font-size:27px;margin:5px 0 8px}.detail-head .device-glyph{width:76px;height:76px;border-radius:19px}.detail-head .device-glyph svg{width:41px;height:41px}.display-choice{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:17px;border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:24px 0}.display-choice p{font-size:11px;color:var(--muted);margin-top:4px}.display-choice strong{font-size:13px;font-weight:550}.display-choice .icon{width:23px;height:23px;color:var(--muted)}.display-choice>span{display:flex;gap:12px;align-items:center}.connection-actions .primary{min-width:170px}.work-content .empty{min-height:430px}
+/* B — a single-device launchpad; alternate devices are deliberately a second step. */
+.focused{min-height:626px;padding:26px 38px 30px;display:flex;flex-direction:column}.focus-nav{display:flex;justify-content:space-between;align-items:center;gap:14px}.focus-layout{display:grid;grid-template-columns:minmax(0,1fr) 235px;gap:56px;max-width:1060px;width:100%;margin:auto;padding:32px 8px 38px;align-items:center}.hero-device{max-width:650px}.hero-device>.eyebrow{margin-bottom:20px}.monitor-scene{width:182px;height:125px;position:relative;margin:0 0 28px;display:flex;align-items:center;justify-content:center}.monitor-scene::before{content:"";position:absolute;inset:0 5px 23px;border:2px solid var(--accent);border-radius:11px;background:var(--accent-soft);box-shadow:0 8px 16px #00000006}.monitor-scene::after{content:"";position:absolute;bottom:5px;width:78px;border-bottom:2px solid var(--accent)}.monitor-stand{position:absolute;bottom:7px;height:20px;border-left:2px solid var(--accent)}.monitor-scene>.icon{position:relative;width:36px;height:36px;transform:translateY(-10px);color:var(--accent);stroke-width:1.4}.hero-device h1{font-size:38px;line-height:1.24;letter-spacing:-.035em;margin:13px 0 11px;max-width:590px}.hero-device .subcopy{max-width:450px}.hero-device .connection-actions{margin-top:28px}.hero-device .primary{min-height:49px;padding:12px 26px}.focus-sidebar{border-left:1px solid var(--line);padding-left:28px;display:flex;flex-direction:column;gap:30px}.focus-sidebar .fact dd{font-size:13px}.focus-sidebar .fact dt{margin-bottom:8px}.focus-sidebar .safe-note{font-size:11px}.focus-bottom{max-width:1060px;width:100%;margin:0 auto;display:flex;gap:14px;align-items:center;padding:15px 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--muted);font-size:12px}.focus-bottom>.icon{color:var(--accent)}.focus-bottom strong{color:var(--text);font-weight:550}.focus-bottom .quiet{margin-left:auto;white-space:nowrap;font-size:12px!important}
+/* C — a browsable collection, grouped by state; details are contextual. */
+.collection{min-height:626px;padding:30px 38px 38px}.collection-top{display:flex;justify-content:space-between;align-items:center;gap:24px;margin-bottom:28px}.collection-top .subcopy{margin-top:5px}.collection-tools{display:flex;gap:12px;align-items:center;margin-bottom:28px}.collection-tools .search{width:290px}.filters{display:flex;gap:6px}.filters button{font-size:12px;padding:7px 12px;border-radius:8px;background:transparent;color:var(--muted)}.filters button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);font-weight:600}.group-title{display:flex;align-items:center;gap:10px;margin:22px 0 13px;font-size:11px;font-weight:550;color:var(--muted)}.group-title::after{content:"";height:1px;background:var(--line);flex:1}.device-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.device-card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:20px;min-width:0;display:flex;flex-direction:column;position:relative}.card-pick{position:absolute;inset:0;width:100%;height:100%;background:transparent;border-radius:13px}.device-card.selected{border-color:var(--accent)}.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;pointer-events:none}.card-head>.icon{width:16px;color:var(--muted)}.device-card h3{margin-top:17px;min-height:24px;pointer-events:none}.device-card .badge{margin-top:5px;pointer-events:none}.device-card .card-meta{font-size:11px;color:var(--muted);margin:20px 0 17px;pointer-events:none;min-height:18px}.card-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto;position:relative;pointer-events:none}.card-actions .tag{font-size:10px}.card-actions button{pointer-events:auto;min-width:94px;min-height:40px;padding:7px 12px;font-size:12px!important}.collection-hint{margin-top:26px!important;font-size:11px;color:var(--muted)}
+/* Local-only dialogs. No remote pixels, system prompt, device discovery or media. */
+.modal-overlay{position:absolute;inset:0;background:#0b181c4d;z-index:10;display:flex;align-items:center;justify-content:center;padding:28px}.modal{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:28px;width:100%;max-width:475px;box-shadow:0 25px 85px #0003;max-height:calc(100% - 28px);overflow:auto}.modal.wide{max-width:590px}.modal-top{display:flex;justify-content:space-between;gap:20px;align-items:center;margin-bottom:20px}.modal-top .eyebrow{font-size:10px}.modal-top .icon-button{margin:-10px -10px -10px 0;color:var(--muted)}.modal h2{margin:16px 0 10px;font-size:24px}.modal p{font-size:13px;color:var(--muted);line-height:1.8}.modal .badge{margin-bottom:6px}.modal .connection-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:25px;gap:10px}.modal .connection-actions .primary{min-width:140px}.modal .status-note{margin-top:18px}.modal .safe-note{margin-top:17px}.modal .device-glyph{margin-top:6px}.modal .code{font-variant-numeric:tabular-nums;font-family:ui-monospace,Consolas,monospace;font-size:27px;letter-spacing:.12em;padding:19px;border:1px solid var(--line);border-radius:10px;margin:20px 0;color:var(--text);text-align:center;background:var(--subtle)}.modal .code small{font:10px/1.5 system-ui,sans-serif;display:block;letter-spacing:.1em;margin-bottom:8px;color:var(--muted)}.steps{list-style:none;padding:0;margin:24px 0 0}.steps li{display:flex;align-items:center;gap:12px;margin:15px 0;font-size:12px;color:var(--muted)}.step-dot{display:grid;place-items:center;width:23px;height:23px;border:1px solid var(--line);border-radius:50%;font-size:10px;flex:none}.step-dot .icon{width:13px;height:13px}.steps li.done,.steps li.current{color:var(--accent)}.steps .done .step-dot{border-color:transparent;background:var(--accent-soft)}.steps .current .step-dot{border-color:var(--accent)}.progress{height:3px;border-radius:3px;background:var(--line);margin-top:22px;overflow:hidden}.progress-fill{height:100%;width:100%;background:var(--accent);transform-origin:left;transition:transform 180ms var(--ease-out)}.mock-screen{border:1px solid var(--line);border-radius:10px;background:var(--subtle);min-height:150px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;margin:22px 0;color:var(--muted);text-align:center;padding:20px}.mock-screen .icon{width:32px;height:32px}.mock-screen span{font-size:12px}.modal .device-list{max-height:420px;overflow:auto}.modal .device-row{background:var(--surface);border:1px solid var(--line)!important;margin-bottom:7px}.modal .device-row>.icon{width:16px;color:var(--muted)}.checkline {display:flex;gap:10px;align-items:flex-start;font-size:12px;color:var(--text);padding:14px;background:var(--accent-soft);border-radius:9px;margin:17px 0}.checkline input{width:20px;height:20px;accent-color:var(--accent);margin:1px 0 0}.checkline label{padding:0 0 8px;cursor:pointer;line-height:1.7}.modal .diagnostic{font:11px/1.75 ui-monospace,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere;user-select:text;margin-top:16px}.error-symbol{display:grid;place-items:center;width:52px;height:52px;background:var(--warning-bg);color:var(--error);border-radius:14px}.error-symbol .icon{width:27px;height:27px}.modal .secondary .icon{width:16px}.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}.session-status{margin-top:6px;font-size:11px;color:var(--muted)}
+@media(hover:hover) and (pointer:fine){.product button:not(:disabled):hover{filter:brightness(.97)}.device-row:hover{background:var(--subtle)}.device-card:has(.card-pick:hover){border-color:var(--accent)}:root[data-theme="dark"] .product button:not(:disabled):hover{filter:brightness(1.1)}}
+@media(prefers-reduced-motion:reduce){.product *,.lab *{animation:none!important;transition:none!important;scroll-behavior:auto!important}.product button:active:not(:disabled),.lab button:active{transform:none}}
+@media(prefers-contrast:more){:root{--line:#768185;--muted:#4d585c}:root[data-theme="dark"]{--line:#899797;--muted:#c0caca}.product{border-width:2px}.badge::before{width:8px;height:8px}}
+@media(prefers-color-scheme:dark) and (prefers-contrast:more){:root:not([data-theme="light"]){--line:#899797;--muted:#c0caca}}
+@media(prefers-reduced-transparency:reduce){.modal-overlay{background:#0b181ca6}}
+/* Tablet preview behaves as a native-sized surface, not a shrunken desktop screenshot. */
+.product[data-platform="tablet"] .role-tabs button {min-height:44px}.product[data-platform="tablet"] .card-actions button{min-height:44px}.product[data-platform="tablet"] .window-info{font-size:11px}.product[data-platform="tablet"] .workstation{grid-template-columns:262px minmax(0,1fr);min-height:700px}.product[data-platform="tablet"] .work-content{padding:30px}.product[data-platform="tablet"] .focused{min-height:700px}.product[data-platform="tablet"] .collection{min-height:700px}.product[data-platform="tablet"] .modal{max-width:490px}.product[data-platform="tablet"] .modal.wide{max-width:600px}.product[data-orientation="portrait"] .workstation{grid-template-columns:236px minmax(0,1fr);min-height:880px}.product[data-orientation="portrait"] .work-content{padding:28px 23px}.product[data-orientation="portrait"] .work-content>.section-heading{align-items:flex-start;flex-direction:column;gap:20px;margin-bottom:36px}.product[data-orientation="portrait"] .detail-head{align-items:flex-start;flex-direction:column;gap:18px}.product[data-orientation="portrait"] .detail-head h1{font-size:26px}.product[data-orientation="portrait"] .facts{grid-template-columns:1fr;gap:18px}.product[data-orientation="portrait"] .work-detail .connection-actions{flex-direction:column;align-items:stretch}.product[data-orientation="portrait"] .work-detail .connection-actions .quiet{justify-content:flex-start;padding-left:0}.product[data-orientation="portrait"] .focused{min-height:880px;padding:28px 34px}.product[data-orientation="portrait"] .focus-layout{grid-template-columns:1fr;gap:40px;padding:38px 20px}.product[data-orientation="portrait"] .hero-device{max-width:580px}.product[data-orientation="portrait"] .monitor-scene{width:215px;height:147px;margin-bottom:36px}.product[data-orientation="portrait"] .focus-sidebar{display:grid;grid-template-columns:1fr 1fr;border-left:0;border-top:1px solid var(--line);padding:26px 0 0;gap:24px}.product[data-orientation="portrait"] .focus-sidebar .safe-note{grid-column:1/-1}.product[data-orientation="portrait"] .collection{min-height:880px;padding:32px}.product[data-orientation="portrait"] .device-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.product[data-orientation="portrait"] .collection-tools{align-items:flex-start;flex-direction:column}.product[data-orientation="portrait"] .collection-tools .search{width:100%}.product[data-orientation="portrait"] .device-card{min-height:240px}.product[data-orientation="portrait"] .modal-overlay{align-items:center;padding:28px}.product[data-orientation="portrait"] .host-panel{padding:36px;min-height:880px}
+@media(max-width:1050px){.lab-top{flex-direction:column;gap:14px}.lab-tools{width:100%}.stage-wrap{padding-left:16px;padding-right:16px}.workstation{grid-template-columns:248px minmax(0,1fr)}.work-content{padding:26px}.focused{padding:26px}.focus-layout{gap:30px;grid-template-columns:minmax(0,1fr) 195px}.hero-device h1{font-size:32px}.focus-sidebar{padding-left:22px}.collection{padding:28px}.device-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.collection-top{align-items:flex-start}.product h1{font-size:26px}.role-tabs button{padding-left:10px;padding-right:10px}.work-content>.section-heading{flex-direction:column;align-items:flex-start;gap:18px;margin-bottom:30px}}
+@media(max-width:720px){.lab{padding:15px 14px 0}.lab-tools{gap:10px}.lab label{flex:1;min-width:140px;justify-content:space-between}.lab select{width:130px}.mock-banner{align-items:flex-start}.mock-banner strong{margin-top:2px}.lab-caption{gap:10px;font-size:11px}.lab-caption span:last-child{display:none}.stage-wrap{padding:0 10px 110px;min-height:0}.product,.product[data-platform="tablet"],.product[data-orientation="portrait"]{border-radius:15px;min-height:850px}.window-bar,.product[data-platform="tablet"] .window-bar{padding:12px 18px;min-height:62px}.window-info{font-size:10px;max-width:145px;text-align:right}.window-info svg{display:none}.workstation,.product[data-platform="tablet"] .workstation,.product[data-orientation="portrait"] .workstation{display:flex;flex-direction:column;min-height:735px}.device-rail{padding:18px 14px;border-right:0;border-bottom:1px solid var(--line);gap:12px}.rail-title{padding:0 3px}.device-rail .search{display:none}.device-rail .device-list{display:flex;flex-direction:row;overflow:auto;padding:3px;gap:8px}.device-rail .device-row{width:176px;flex:0 0 176px;padding:11px;align-items:flex-start;gap:9px;min-height:96px!important;background:var(--panel);border:1px solid var(--line)!important}.device-rail .device-row[aria-pressed="true"]{border-color:var(--accent)!important}.device-rail .device-row[aria-pressed="true"]::before{display:none}.device-rail .device-glyph{display:none}.device-rail .device-row strong{font-size:12px}.device-rail .rail-bottom{display:none}.work-content,.product[data-platform="tablet"] .work-content,.product[data-orientation="portrait"] .work-content{padding:24px 20px}.work-content>.section-heading{margin-bottom:25px;gap:14px;flex-direction:column;align-items:stretch}.work-content .role-tabs{max-width:none;align-self:flex-start}.work-detail .detail-head,.product[data-orientation="portrait"] .detail-head{flex-direction:row;align-items:center;gap:14px;margin-bottom:22px}.detail-head .device-glyph{width:55px;height:55px;border-radius:13px}.detail-head .device-glyph svg{width:30px;height:30px}.detail-head h1,.product[data-orientation="portrait"] .detail-head h1{font-size:23px}.facts,.product[data-orientation="portrait"] .facts{grid-template-columns:1fr 1fr;gap:18px}.display-choice{padding:14px;margin:20px 0}.connection-actions,.product[data-orientation="portrait"] .work-detail .connection-actions{align-items:stretch;flex-direction:column;gap:8px}.product[data-orientation="portrait"] .work-detail .connection-actions .quiet{justify-content:center;padding-left:18px}.connection-actions>.primary{width:100%}.app-footer{padding:14px 18px;align-items:flex-start;font-size:10px}.app-footer>span:last-child{max-width:130px;text-align:right}.focused,.product[data-platform="tablet"] .focused,.product[data-orientation="portrait"] .focused{padding:22px 20px;min-height:735px}.focus-nav{align-items:flex-start;flex-direction:column;gap:12px}.focus-layout,.product[data-orientation="portrait"] .focus-layout{display:flex;flex-direction:column;align-items:stretch;padding:30px 4px;gap:28px}.hero-device h1{font-size:30px}.hero-device>.eyebrow{margin-bottom:15px}.monitor-scene,.product[data-orientation="portrait"] .monitor-scene{width:155px;height:110px;margin-bottom:22px}.hero-device .connection-actions{flex-direction:column;align-items:stretch}.focus-sidebar,.product[data-orientation="portrait"] .focus-sidebar{display:grid;grid-template-columns:1fr 1fr;gap:18px;border-left:0;border-top:1px solid var(--line);padding:20px 0 0}.focus-sidebar .safe-note{grid-column:1/-1}.focus-bottom{padding:13px;font-size:11px;gap:10px;align-items:flex-start}.focus-bottom>.icon{display:none}.focus-bottom .quiet{padding:0 5px;min-height:44px}.collection,.product[data-platform="tablet"] .collection,.product[data-orientation="portrait"] .collection{padding:24px 18px;min-height:735px}.collection-top{flex-direction:column;gap:18px;align-items:stretch}.collection-top>button{align-self:flex-start}.collection-tools,.product[data-orientation="portrait"] .collection-tools{flex-direction:column;align-items:stretch;gap:13px}.collection-tools .search{width:100%}.filters{gap:3px;flex-wrap:wrap}.filters button{padding:8px 11px}.device-grid,.product[data-orientation="portrait"] .device-grid{grid-template-columns:1fr;gap:12px}.device-card,.product[data-orientation="portrait"] .device-card{padding:17px;min-height:205px}.device-card h3{margin-top:15px}.device-card .card-meta{margin:11px 0 15px}.device-card .card-actions button{min-height:44px}.modal-overlay,.product[data-orientation="portrait"] .modal-overlay{position:fixed;padding:16px;align-items:center;z-index:100;bottom:76px}.modal{max-height:calc(100dvh - 120px);padding:22px;border-radius:15px}.modal .connection-actions{flex-direction:column-reverse;align-items:stretch}.modal .connection-actions>*{width:100%}.modal .code{font-size:25px;letter-spacing:.09em}.host-panel,.product[data-orientation="portrait"] .host-panel{padding:24px 20px;min-height:735px}.host-heading{flex-direction:column;gap:15px}.host-row{gap:14px;align-items:flex-start}.host-row>strong{max-width:130px;text-align:right}.host-panel h1{font-size:25px}}
+</style>
+<style id="picker-styles">
+.proto-picker {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
+    0 8px 24px rgba(0, 0, 0, 0.24),
+    0 2px 6px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.proto-picker-highlight {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* The slide is enabled only after first paint (data-ready), so load doesn't animate. */
+.proto-picker[data-ready] .proto-picker-highlight {
+  transition:
+    transform 250ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-picker[data-ready] .proto-picker-highlight { transition: none; }
+}
+
+.proto-picker-item {
+  position: relative; /* sits above the highlight */
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 150ms ease-out,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .proto-picker-item:hover {
+    color: rgba(255, 255, 255, 0.85);
+  }
+}
+
+.proto-picker-item:active {
+  transform: scale(0.97);
+}
+
+.proto-picker-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.4);
+  outline-offset: 2px;
+}
+
+.proto-picker-item[data-active] {
+  color: #fff;
+}
+
+.proto-picker-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.proto-picker-replay {
+  padding: 0 10px;
+  font-size: 14px;
+}
+
+.proto-picker[data-position="top"] {
+  bottom: auto;
+  top: 24px;
+}
+</style>
+</head>
+<body>
+<header class="lab">
+  <div class="lab-top"><div class="lab-title">连接区 / 设计探索<small>QT DESKTOP + NATIVE IPAD · P1</small></div>
+  <div class="lab-tools">
+    <label>预览设备 <select id="platform"><option value="desktop">电脑 · Qt 布局意图</option><option value="landscape">iPad · 横屏</option><option value="portrait">iPad · 竖屏</option></select></label>
+    <label>外观 <select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+    <label>本地场景 <select id="scenario"><option value="mixed">完整设备集</option><option value="empty">首次使用 · 空列表</option><option value="offline">全部离线</option><option value="permission">权限未就绪</option><option value="long">长中文设备名</option></select></label>
+    <button id="reset" type="button">重置演示</button>
+  </div></div>
+  <div class="mock-banner"><strong>LOCAL MOCK</strong><span>全部设备、配对和进度均为本地虚构数据。无网络、无采集、无真实连接。这是 HTML 设计预览，不是 Qt / iOS 已编译应用。</span></div>
+  <div class="lab-caption"><span id="direction-caption"><b>A · 工作台</b>　持续设备侧栏，连接细节并排</span><span>1 / 2 / 3 切换　← → 浏览　R 重置</span></div>
+</header>
+<div class="stage-wrap"><div id="stage"></div></div>
+<div class="visually-hidden" role="status" aria-live="polite" id="announcement"></div>
+<nav class="proto-picker" aria-label="Prototype variants">
+  <span class="proto-picker-highlight" aria-hidden="true"></span>
+  <button class="proto-picker-item" data-active aria-current="true">工作台</button>
+  <button class="proto-picker-item">即刻</button>
+  <button class="proto-picker-item">设备集</button>
+  <span class="proto-picker-divider" aria-hidden="true"></span>
+  <button class="proto-picker-item proto-picker-replay" aria-label="Replay animation (R)">↻</button>
+</nav>
+<script id="mock-model">
+'use strict';
+/* Pure deterministic model: no browser API, persistent data, addresses or service calls. */
+const MockConnection = (() => {
+  const fixtures = [
+    {id:'studio',name:'书房工作站',kind:'desktop',place:'常用设备',os:'Windows 11',paired:true,status:'ready',last:'上次使用 · 今天 09:42',display:'主显示器',source:'物理屏 · 仅演示'},
+    {id:'mobile',name:'随行笔记本',kind:'laptop',place:'常用设备',os:'Windows 11',paired:true,status:'offline',last:'上次使用 · 昨天',display:'内建显示器',source:'物理屏 · 仅演示'},
+    {id:'new',name:'客厅电脑',kind:'desktop',place:'待配对',os:'Windows 11',paired:false,status:'unpaired',last:'尚未配对 · 示例设备',display:'主显示器',source:'配对后确认'},
+    {id:'edit',name:'剪辑工作站',kind:'desktop',place:'其他设备',os:'Windows 11',paired:true,status:'permission',last:'已配对 · 等待主机授权',display:'主显示器',source:'权限未就绪'}
+  ];
+  const labels = {ready:'可连接',offline:'离线',unpaired:'待配对',permission:'需要授权'};
+  function create(scenario = 'mixed') {
+    let devices = fixtures.map(x => ({...x}));
+    if (scenario === 'empty') devices = [];
+    if (scenario === 'offline') devices = devices.filter(x=>x.paired).map(x=>({...x,status:'offline'}));
+    if (scenario === 'permission') devices = devices.filter(x=>x.id==='edit');
+    if (scenario === 'long') devices[0].name = '设计与三维渲染工作站 · 北侧书房的第二台电脑';
+    const s = {devices,selected:devices[0]?.id || null,phase:'idle',step:0,token:0,permissionGranted:false,hostEnabled:false,role:'control',dialog:null,query:'',filter:'all',notice:''};
+    const selected = () => s.devices.find(x=>x.id===s.selected);
+    const cancel = () => { s.token++;s.phase='idle';s.dialog=null;s.step=0;s.permissionGranted=false; };
+    function choose(id) { if (!s.devices.some(x=>x.id===id)) return false; cancel();s.selected=id;return true; }
+    function open() {
+      const d = selected(); if(!d || s.phase==='connecting') return false;
+      s.permissionGranted=false;s.step=0;
+      if (d.status==='offline') {s.dialog='offline';return true;}
+      if (!d.paired) {s.dialog='pair';return true;}
+      s.phase='connecting';s.dialog='progress';s.token++;return s.token;
+    }
+    function advance(token) {
+      if(token!==s.token || s.phase!=='connecting') return false;
+      s.step++;
+      if(selected().status==='permission' && !s.permissionGranted && s.step>=2) {s.phase='error';s.dialog='permission';return true;}
+      if(s.step>=3) {s.phase='preview';s.dialog='preview';}
+      return true;
+    }
+    function retry() {
+      if(s.dialog!=='permission' || !s.permissionGranted) return false;
+      selected().status='ready';s.phase='connecting';s.dialog='progress';s.step=0;s.token++;return s.token;
+    }
+    function pair() {if(s.dialog!=='pair')return false;selected().paired=true;selected().status='ready';selected().last='刚刚完成模拟配对';s.dialog=null;s.notice='仅在当前页面完成模拟配对；没有建立真实设备信任。';return true;}
+    function revive() {if(s.dialog!=='offline')return false;selected().status='ready';s.dialog=null;s.notice='已模拟设备恢复在线，未执行网络检测。';return true;}
+    function add() {if(s.devices.some(x=>x.id==='demo-added'))return false;s.devices.push({...fixtures[2],id:'demo-added',name:'新电脑 · 本地示例'});choose('demo-added');s.dialog='pair';return true;}
+    return {s,selected,choose,open,advance,retry,pair,revive,add,cancel,labels};
+  }
+  return {create,fixtures,labels};
+})();
+if(typeof module !== 'undefined') module.exports = MockConnection;
+</script>
+<script id="product-runtime">
+'use strict';
+const iconPaths = {
+  desktop:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  laptop:'<rect x="5" y="3" width="14" height="13" rx="2"/><path d="m5 16-3 4h20l-3-4M9 20h6"/>',
+  arrow:'<path d="M5 12h14m-5-5 5 5-5 5"/>', chevron:'<path d="m9 6 6 6-6 6"/>',
+  shield:'<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>',
+  check:'<path d="m5 12 4 4L19 6"/>', lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
+  layers:'<path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
+  alert:'<path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.1"/>',
+  refresh:'<path d="M20 8a8 8 0 1 0 .2 8M20 3v5h-5"/>',
+  link:'<path d="m10 14 4-4m-6 6-1 1a4.2 4.2 0 0 1-6-6l4-4a4.2 4.2 0 0 1 6 0m2 10a4.2 4.2 0 0 0 6 0l4-4a4.2 4.2 0 0 0-6-6l-1 1" transform="translate(1 0) scale(.9)"/>',
+  switch:'<path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3V7Z"/>',
+  moon:'<path d="M20 14A8 8 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z"/>',
+  pause:'<path d="M8 5v14M16 5v14"/>'
+};
+const svg = (name, extra='') => `<svg class="icon ${extra}" viewBox="0 0 24 24" aria-hidden="true">${iconPaths[name] || iconPaths.desktop}</svg>`;
+const esc = str => String(str ?? '').replace(/[&<>"']/g, x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
+let model, activeDirection=0, activePlatform='desktop', activeScenario='mixed', timer=null, returnFocus=null;
+const captions = ['<b>A · 工作台</b>　持续设备侧栏，连接细节并排','<b>B · 即刻</b>　常用设备优先，切换设备按需展开','<b>C · 设备集</b>　按状态分组浏览，详情就近展开'];
+const stopTimer = () => { if(timer!==null){clearTimeout(timer);timer=null;} };
+function fresh(i){stopTimer();model=MockConnection.create(activeScenario);activeDirection=i;returnFocus=null;document.getElementById('direction-caption').innerHTML=captions[i];return renderProduct();}
+function glyph(d,small=false){return `<span class="device-glyph ${small?'small':''}">${svg(d.kind)}</span>`;}
+function badge(d){return `<span class="badge ${d.status}">${esc(MockConnection.labels[d.status])}</span>`;}
+function actionLabel(d){return d.status==='offline'?'查看离线原因':!d.paired?'配对设备':d.status==='permission'?'检查并连接':'连接设备';}
+function actionButton(d,small=false){return `<button type="button" class="primary" data-action="connect" data-id="${d.id}" data-focus="connect-${d.id}" aria-label="${esc(actionLabel(d)+'：'+d.name)}">${!small?svg(d.paired?'arrow':'link'):''}${d.status==='offline'?'查看原因':!d.paired?'开始配对':d.status==='permission'?'检查权限':'连接设备'}</button>`;}
+function roleTabs(){return activePlatform==='desktop'?`<div class="role-tabs" aria-label="本机角色"><button type="button" data-action="role-control" aria-pressed="${model.s.role==='control'}" data-focus="role-control">控制其他电脑</button><button type="button" data-action="role-host" aria-pressed="${model.s.role==='host'}" data-focus="role-host">允许本机被控</button></div>`:'<span class="tag">iPad 控制端 · 默认只看</span>';}
+function footer(){return `<footer class="app-footer"><span class="footer-note">${svg('lock')}仅演示 · 默认只看，不发送输入</span><span>${activePlatform==='desktop'?'现有 Tailscale · 仅说明外部依赖':'目标可达性未检测 · 不读取 VPN 内部状态'}</span></footer>`;}
+function safeNote(){return `<div class="safe-note">${svg('shield')}<span>连接后默认只看。输入控制与隐私操作，始终需要单独确认。</span></div>`;}
+function filteredDevices(){return model.s.devices.filter(d=>(model.s.filter==='all'||(model.s.filter==='paired'?d.paired:!d.paired))&&d.name.toLocaleLowerCase().includes(model.s.query.toLocaleLowerCase()));}
+function search(){return `<label class="search">${svg('search')}<span class="visually-hidden">搜索演示设备</span><input type="search" data-field="query" data-focus="query" aria-label="搜索演示设备" placeholder="搜索设备" value="${esc(model.s.query)}"></label>`;}
+function empty(compact=false){const noDevices=!model.s.devices.length;return `<div class="empty ${compact?'compact':''}">${svg(noDevices?'desktop':'search','icon-lg')}<h2>${noDevices?'你的电脑，从这里开始':'没有匹配的设备'}</h2><p class="subcopy">${noDevices?'先添加并配对一台电脑。此预览只会创建虚构示例，不查找或连接真实设备。':'试试其他设备名，或清除筛选。当前搜索仅作用于本地演示数据。'}</p><button type="button" class="secondary" data-action="${noDevices?'add':'clear-search'}" data-focus="empty-action">${svg(noDevices?'plus':'refresh')}${noDevices?'添加示例设备':'清除搜索与筛选'}</button></div>`;}
+function deviceRow(d,switcher=false){return `<button type="button" class="device-row" data-action="${switcher?'switch-device':'select'}" data-id="${d.id}" data-focus="select-${d.id}" aria-pressed="${model.s.selected===d.id}">${glyph(d,true)}<span class="row-copy"><strong class="device-name">${esc(d.name)}</strong>${badge(d)}</span>${switcher?svg('chevron'):''}</button>`;}
+function detail(d){if(!d)return empty();return `<div class="work-detail"><div class="detail-head">${glyph(d)}<div><div class="eyebrow">${d.paired?'PAIRED DEVICE / 已配对':'FIRST CONNECTION / 首次连接'}</div><h1 class="device-name">${esc(d.name)}</h1>${badge(d)}</div></div><div class="status-note ${d.status==='permission'||d.status==='offline'?'warning':''}">${d.status==='ready'?'设备已配对，可开始本地连接演示。页面不会访问主机，也不会验证真实服务。':d.status==='offline'?'设备当前离线（模拟）。先确认电脑已开机，再检查已有的网络连接。我们不会自动修复或更改网络。':d.status==='unpaired'?'首次使用需要在目标电脑上明确批准配对。示例配对只保存在本页，刷新即重置。':'设备已配对，但目标电脑尚未允许本次访问。配对信任与本机访问授权是不同状态。'}</div><dl class="facts" style="margin-top:24px"><div class="fact"><dt>设备系统</dt><dd>${esc(d.os)}</dd></div><div class="fact"><dt>信任状态</dt><dd>${d.paired?'已配对 · 演示信任':'未配对'}</dd></div><div class="fact"><dt>连接方式</dt><dd>已有私有网络 · 未检测</dd></div><div class="fact"><dt>最近使用</dt><dd>${esc(d.last.replace('上次使用 · ',''))}</dd></div></dl><div class="display-choice"><span>${svg('desktop')}<span><strong>${esc(d.display)}</strong><p>${esc(d.source)} · 实际规格待协商</p></span></span><span class="tag">默认只看</span></div>${safeNote()}<div class="connection-actions">${actionButton(d)}<button type="button" class="quiet" data-action="details" data-id="${d.id}" data-focus="details-${d.id}">连接说明 ${svg('chevron')}</button></div>${model.s.notice?`<p class="hint-line">${esc(model.s.notice)}</p>`:''}</div>`;}
+function workstation(){const ds=filteredDevices();return `<div class="workstation"><aside class="device-rail" aria-label="演示设备"><div class="rail-title"><h2>我的设备</h2><span>${model.s.devices.length} 台 · 模拟</span></div>${search()}<div class="device-list">${ds.map(d=>deviceRow(d)).join('')||'<p class="subcopy">没有匹配设备</p>'}</div><button type="button" class="secondary" data-action="add" data-focus="add">${svg('plus')}添加示例设备</button><div class="rail-bottom">${safeNote()}</div></aside><main class="work-content"><div class="section-heading"><span class="eyebrow">CONNECTIONS / 设备连接</span>${roleTabs()}</div>${model.s.role==='host'&&activePlatform==='desktop'?host():model.s.devices.length?(ds.length?detail(model.selected()):empty()):empty()}</main></div>`;}
+function focused(){const d=model.selected();return `<main class="focused"><div class="focus-nav">${roleTabs()}<button type="button" class="quiet" data-action="switcher" data-focus="switcher">${svg('switch')}切换设备 <span class="tag">${model.s.devices.length}</span></button></div>${model.s.role==='host'&&activePlatform==='desktop'?host():!d?empty():`<div class="focus-layout"><section class="hero-device"><div class="eyebrow">PICK UP WHERE YOU LEFT OFF / 继续上次</div><div class="monitor-scene" aria-hidden="true"><span class="monitor-stand"></span>${svg(d.status==='ready'?'layers':d.status==='offline'?'moon':d.status==='unpaired'?'link':'lock')}</div>${badge(d)}<h1 class="device-name">${esc(d.name)}</h1><p class="subcopy">${d.status==='ready'?'一键回到熟悉的工作空间。连接后先观看，再由你决定是否开启控制。':d.status==='offline'?'这台电脑暂时离线。先看看原因，随时可以换一台设备。':!d.paired?'先完成一次明确的配对，之后从这里快速开始。':'配对已完成，本次访问还需要目标电脑授权。'}</p><div class="connection-actions">${actionButton(d)}<button type="button" class="quiet" data-action="details" data-id="${d.id}" data-focus="details-${d.id}">连接说明 ${svg('chevron')}</button></div>${model.s.notice?`<p class="hint-line">${esc(model.s.notice)}</p>`:''}</section><aside class="focus-sidebar" aria-label="所选设备摘要"><dl class="fact"><dt>最近使用</dt><dd>${esc(d.last)}</dd></dl><dl class="fact"><dt>显示源</dt><dd>${esc(d.display)}<br><span class="muted">规格待协商 · 演示</span></dd></dl><dl class="fact"><dt>配对状态</dt><dd>${d.paired?'已配对 · 仅演示':'未配对'}</dd></dl>${safeNote()}</aside></div><div class="focus-bottom">${svg('shield')}<span><strong>连接只属于你的设备。</strong><br>无需旧 Web 账号；首次配对由主机明确批准。</span><button type="button" class="quiet" data-action="add" data-focus="add">${svg('plus')}添加示例</button></div>`}</main>`;}
+function deviceCard(d){return `<article class="device-card ${model.s.selected===d.id?'selected':''}"><button type="button" class="card-pick" data-action="card-detail" data-id="${d.id}" data-focus="card-${d.id}" aria-label="查看设备详情：${esc(d.name)}"></button><div class="card-head">${glyph(d)}${svg('chevron')}</div><h3 class="device-name">${esc(d.name)}</h3>${badge(d)}<p class="card-meta">${esc(d.last)}</p><div class="card-actions"><span class="tag">${d.paired?'已配对':'需主机批准'}</span>${actionButton(d,true)}</div></article>`;}
+function collection(){const ds=filteredDevices();const ready=ds.filter(d=>d.status==='ready');const other=ds.filter(d=>d.status!=='ready');return `<main class="collection"><div class="collection-top"><div><span class="eyebrow">YOUR DEVICES / 设备集</span><h1 style="margin-top:6px">你的工作空间</h1><p class="subcopy">选择一台电脑，余下的稍后再说。</p></div>${activePlatform==='desktop'?roleTabs():`<button type="button" class="secondary" data-action="add" data-focus="add">${svg('plus')}添加示例设备</button>`}</div>${model.s.role==='host'&&activePlatform==='desktop'?host():`<div class="collection-tools">${search()}<div class="filters" aria-label="筛选设备">${[['all','全部'],['paired','已配对'],['unpaired','待配对']].map(([key,title])=>`<button type="button" aria-pressed="${model.s.filter===key}" data-action="filter" data-value="${key}" data-focus="filter-${key}">${title}</button>`).join('')}</div>${activePlatform==='desktop'?'<button type="button" class="quiet" data-action="add" data-focus="add" style="margin-left:auto">'+svg('plus')+'添加示例</button>':''}</div>${!ds.length?empty():`${ready.length?`<div class="group-title">可连接 <span>${ready.length}</span></div><div class="device-grid">${ready.map(deviceCard).join('')}</div>`:''}${other.length?`<div class="group-title">${ready.length?'其他设备':'需要准备'} <span>${other.length}</span></div><div class="device-grid">${other.map(deviceCard).join('')}</div>`:''}<p class="collection-hint">状态来自本地夹具，不代表主机可达。点击卡片查看详情，点击按钮开始演示。</p>`}`}</main>`;}
+function host(){return `<section class="host-panel"><span class="eyebrow">THIS COMPUTER / 本机被控设置</span><div class="host-heading"><h1>让其他设备访问本机</h1><span class="tag">仅模拟开关</span></div><p class="subcopy">这里管理的是这台电脑，不是当前选中的远程目标。原型不会启动 Sunshine、开放端口或修改系统授权。</p><div class="host-row"><div><h3>允许本机被控 · 模拟</h3><p>只改变本页状态，不创建真实监听服务</p></div><button type="button" class="toggle" role="switch" aria-checked="${model.s.hostEnabled}" aria-label="模拟允许本机被控" data-action="host-toggle" data-focus="host-toggle"><span class="toggle-track" aria-hidden="true"></span></button></div><div class="host-row"><div><h3>串流服务</h3><p>Sunshine · 未接入原型</p></div><strong>${model.s.hostEnabled?'页面模拟待机':'未检测'}</strong></div><div class="host-row"><div><h3>现有 Tailscale</h3><p>复用外部客户端，不安装、不启停、不切账号</p></div><strong>未读取</strong></div><div class="host-row"><div><h3>隐私授权</h3><p>授权不等于黑屏；必须另行本机确认</p></div><strong>未请求</strong></div><div class="status-note">本机管理与媒体配对是两种权限。此预览不要求旧 Web 账号，也不接入 RustDesk、虚拟显示驱动或真实输入。</div></section>`;}
+function modalContent(){const s=model.s,d=model.selected();if(!s.dialog)return '';let content='',wide=false;
+  if(s.dialog==='switcher'){wide=true;content=`<h2>换一台电脑</h2><p>选择设备仅更新本地演示，不会开始连接。</p><div class="device-list" style="margin-top:20px">${s.devices.map(x=>deviceRow(x,true)).join('')||empty(true)}</div><div class="connection-actions"><button type="button" class="secondary" data-action="add" data-focus="dialog-add">${svg('plus')}添加示例设备</button></div>`;}
+  else if(s.dialog==='pair'){content=`${glyph(d)}<h2>先与${esc(d.name)}配对</h2><p>真实产品需要在目标电脑上批准。这次只演示流程，不保存证书、不授予系统权限。</p><div class="code"><small>DEMO CODE · 无真实效力</small>482 716</div><div class="status-note">确认设备名称后，在主机上批准。本页的“模拟主机批准”只改变本地虚构设备状态。</div><div class="connection-actions"><button type="button" class="secondary" data-action="close" data-focus="dialog-cancel">取消</button><button type="button" class="primary" data-action="approve-pair" data-focus="dialog-primary">模拟主机批准</button></div>`;}
+  else if(s.dialog==='offline'){content=`<div class="error-symbol">${svg('moon')}</div><h2>${esc(d.name)}暂时离线</h2><p>示例状态：电脑可能未开机，或已有私有网络尚未就绪。这里没有执行任何网络检查。</p><div class="status-note">真实使用时，请先在目标电脑确认电源、Sunshine 与已有网络连接。不会自动启停 Tailscale 或修改路由。</div><div class="connection-actions"><button type="button" class="secondary" data-action="close" data-focus="dialog-cancel">返回设备</button><button type="button" class="primary" data-action="revive" data-focus="dialog-primary">模拟恢复在线</button></div>`;}
+  else if(s.dialog==='progress'){const steps=['检查配对状态','等待主机访问授权','准备只看会话'];content=`${glyph(d)}<h2>正在模拟连接</h2><p>${esc(d.name)} · 这是本地定时器，不是网络握手。</p><ol class="steps">${steps.map((text,i)=>`<li class="${i<s.step?'done':i===s.step?'current':''}"><span class="step-dot">${i<s.step?svg('check'):i+1}</span>${text}<span>${i<s.step?'已模拟':i===s.step?'进行中':''}</span></li>`).join('')}</ol><div class="progress" role="progressbar" aria-label="本地模拟连接进度" aria-valuemin="0" aria-valuemax="3" aria-valuenow="${s.step}"><div class="progress-fill" style="transform:scaleX(${(s.step+0.25)/3})"></div></div><div class="connection-actions"><button type="button" class="secondary" data-action="close" data-focus="dialog-cancel">取消连接演示</button></div>`;}
+  else if(s.dialog==='permission'){content=`<div class="error-symbol">${svg('lock')}</div><h2>需要主机允许本次访问</h2><p>配对仍有效，但目标电脑未允许本次会话。没有建立远程连接，输入仍关闭。</p><div class="diagnostic">MOCK_HOST_PERMISSION_REQUIRED<br>来源：本地固定夹具；无服务错误日志。<br>处理：在真实主机确认授权后重试，不修改网络或旧账号。</div><div class="checkline"><input id="mock-grant" type="checkbox" data-field="grant" data-focus="grant" ${s.permissionGranted?'checked':''}><label for="mock-grant">模拟“已在主机明确允许访问”<br><span class="muted">仅解锁本地重试，不授予真实权限</span></label></div><div class="connection-actions"><button type="button" class="secondary" data-action="close" data-focus="dialog-cancel">关闭</button><button type="button" class="primary" data-action="retry" data-focus="dialog-primary" ${!s.permissionGranted?'disabled':''}>重试演示</button></div>`;}
+  else if(s.dialog==='preview'){content=`<span class="badge">本地演示已就绪</span><h2>流程完成，未连接真实电脑</h2><p>${esc(d.name)} · 此处只展示连接区的完成状态，不冒充真实串流画面。</p><div class="mock-screen">${svg('desktop')}<strong>没有远程画面</strong><span>无网络 · 无采集 · 无输入 · 无音频</span></div>${safeNote()}<div class="connection-actions"><button type="button" class="primary" data-action="close" data-focus="dialog-primary">结束演示，返回设备</button></div>`;}
+  else if(s.dialog==='detail'){wide=true;content=`${glyph(d)}<h2 class="device-name">${esc(d.name)}</h2>${badge(d)}<div class="detail-rule"></div><dl class="facts"><div class="fact"><dt>配对</dt><dd>${d.paired?'已配对 · 仅本页模拟':'尚未配对'}</dd></div><div class="fact"><dt>显示源</dt><dd>${esc(d.display)}</dd></div><div class="fact"><dt>网络</dt><dd>未读取，未检测</dd></div><div class="fact"><dt>画质与帧率</dt><dd>实际规格待协商</dd></div></dl><div class="status-note">真实链路拟复用 Sunshine / Moonlight Common C；Java 仅负责管理。新界面不逐项移植旧 Web API，也不强制旧账号登录。Tailscale 是外部依赖，RustDesk 不在本阶段。</div><p class="hint-line">本地预览不请求驱动、隐私、摄像头、麦克风或网络权限。</p><div class="connection-actions"><button type="button" class="secondary" data-action="close" data-focus="dialog-cancel">返回</button>${actionButton(d)}</div>`;}
+  return `<div class="modal-overlay"><section class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" aria-label="本地模拟 · ${s.dialog==='switcher'?'选择设备':esc(d?.name||'连接流程')}"><div class="modal-top"><span class="eyebrow">LOCAL MOCK / 仅设计预览</span><button type="button" class="icon-button" data-action="close" data-focus="dialog-close" aria-label="关闭${s.phase==='connecting'?'并取消连接演示':''}">${svg('close')}</button></div>${content}</section></div>`;
+}
+function renderProduct(){const s=model.s;return `<div class="product" data-platform="${activePlatform==='desktop'?'desktop':'tablet'}" data-orientation="${activePlatform==='portrait'?'portrait':'landscape'}"><div class="product-shell" ${s.dialog?'inert':''}><div class="window-bar"><div class="wordmark"><span class="brand-mark">${svg('layers')}</span>遥见 <span class="tag">概念名称</span></div><div class="window-info">${svg(activePlatform==='desktop'?'desktop':'shield')}${activePlatform==='desktop'?'电脑控制端 · 本地设计预览':'iPad 原生布局意图 · Web 预览'}</div></div>${[workstation,focused,collection][activeDirection]()}${footer()}</div>${modalContent()}</div>`;}
+function announce(text){document.getElementById('announcement').textContent=text;}
+function redraw(){const prev=document.activeElement,key=prev?.dataset?.focus,position=prev?.selectionStart;document.getElementById('stage').innerHTML=renderProduct();let next=key?[...document.querySelectorAll('#stage [data-focus]')].find(el=>el.dataset.focus===key):null;const dialog=document.querySelector('#stage [role="dialog"]');if(next?.closest('[inert]'))next=null;if(!next&&dialog)next=dialog.querySelector('[data-focus="dialog-primary"]:not(:disabled)')||dialog.querySelector('button');if(!dialog&&!next&&returnFocus){next=[...document.querySelectorAll('#stage [data-focus]')].find(el=>el.dataset.focus===returnFocus);returnFocus=null;}if(next&&!next.closest('[inert]')){next.focus({preventScroll:true});if(typeof position==='number'&&next.type==='search')next.setSelectionRange(position,position);}}
+function schedule(token){stopTimer();if(model.s.phase!=='connecting')return;timer=setTimeout(()=>{timer=null;if(model.advance(token)){redraw();if(model.s.phase==='connecting')schedule(token);else announce(model.s.phase==='error'?'模拟连接被权限阻止。请确认模拟主机授权后重试。':'本地演示已就绪，没有连接真实设备。');}},850);}
+function begin(id){if(id)model.choose(id);const token=model.open();redraw();if(model.s.phase==='connecting')schedule(token);}
+document.getElementById('stage').addEventListener('click',e=>{const b=e.target.closest('button[data-action]');if(!b||b.disabled||b.closest('[inert]'))return;const a=b.dataset.action,id=b.dataset.id;if(!model.s.dialog)returnFocus=b.dataset.focus||null;
+  if(a==='select'){model.choose(id);redraw();}
+  else if(a==='connect'){begin(id);}
+  else if(a==='close'){stopTimer();model.cancel();redraw();announce('演示已关闭；没有真实连接。');}
+  else if(a==='approve-pair'){model.pair();redraw();announce(model.s.notice);}
+  else if(a==='revive'){model.revive();redraw();announce(model.s.notice);}
+  else if(a==='retry'){const token=model.retry();redraw();if(token)schedule(token);}
+  else if(a==='switcher'){model.s.dialog='switcher';redraw();}
+  else if(a==='switch-device'){model.choose(id);redraw();announce('已选择'+model.selected().name);}
+  else if(a==='details'||a==='card-detail'){model.choose(id);model.s.dialog='detail';redraw();}
+  else if(a==='add'){if(!model.add()){model.choose('demo-added');model.s.dialog=model.selected().paired?'detail':'pair';}redraw();}
+  else if(a==='filter'){model.s.filter=b.dataset.value;redraw();}
+  else if(a==='clear-search'){model.s.query='';model.s.filter='all';redraw();}
+  else if(a==='role-control'||a==='role-host'){model.s.role=a==='role-control'?'control':'host';redraw();}
+  else if(a==='host-toggle'){model.s.hostEnabled=!model.s.hostEnabled;redraw();announce(model.s.hostEnabled?'仅模拟允许本机被控，未启动任何服务。':'本机被控模拟已关闭。');}
+});
+function applyQuery(e){if(e.target.dataset.field!=='query'||e.isComposing)return;model.s.query=e.target.value;if(activeDirection===0){const matches=filteredDevices();if(matches.length&&!matches.some(d=>d.id===model.s.selected))model.s.selected=matches[0].id;}redraw();}
+document.getElementById('stage').addEventListener('input',applyQuery);
+document.getElementById('stage').addEventListener('compositionend',applyQuery);
+document.getElementById('stage').addEventListener('change',e=>{if(e.target.dataset.field==='grant'){model.s.permissionGranted=e.target.checked;redraw();}});
+document.addEventListener('keydown',e=>{const dialog=document.querySelector('#stage [role="dialog"]');if(!dialog)return;if(e.key==='Escape'){e.preventDefault();stopTimer();model.cancel();redraw();announce('演示已取消。');}if(e.key==='Tab'){const focusable=[...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),[tabindex="0"]')];const first=focusable[0],last=focusable[focusable.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}});
+document.getElementById('theme').addEventListener('change',e=>{if(e.target.value==='system')document.documentElement.removeAttribute('data-theme');else document.documentElement.dataset.theme=e.target.value;});
+document.getElementById('platform').addEventListener('change',e=>{activePlatform=e.target.value;stopTimer();model.cancel();model.s.role='control';redraw();announce('预览布局已切换；真实平台未编译验证。');});
+document.getElementById('scenario').addEventListener('change',e=>{activeScenario=e.target.value;mount(current);});
+document.getElementById('reset').addEventListener('click',()=>mount(current));
+const variants = [()=>fresh(0),()=>fresh(1),()=>fresh(2)];
+</script>
+<script id="picker-wiring">
+// `variants` is an array of render functions, one per variant, in picker order.
+const stage = document.getElementById('stage');
+const picker = document.querySelector('.proto-picker');
+const highlight = picker.querySelector('.proto-picker-highlight');
+const items = [...picker.querySelectorAll('.proto-picker-item:not(.proto-picker-replay)')];
+const replay = picker.querySelector('.proto-picker-replay');
+let current = 0;
+
+function moveHighlight() {
+  const el = items[current];
+  highlight.style.width = el.offsetWidth + 'px';
+  highlight.style.transform = `translateX(${el.offsetLeft}px)`;
+}
+
+function mount(i) {
+  stage.innerHTML = '';
+  // Clear first, render next frame, so entrance animations re-run.
+  requestAnimationFrame(() => { stage.innerHTML = variants[i](); });
+}
+
+function setActive(i) {
+  if (i < 0 || i >= variants.length) return;
+  current = i;
+  items.forEach((el, j) => {
+    el.toggleAttribute('data-active', j === i);
+    if (j === i) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+  moveHighlight();
+  const url = new URL(location);
+  url.searchParams.set('v', i + 1);
+  history.replaceState(null, '', url);
+  mount(i);
+}
+
+items.forEach((el, i) => el.addEventListener('click', () => setActive(i)));
+replay?.addEventListener('click', () => mount(current));
+window.addEventListener('resize', moveHighlight);
+
+document.addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= variants.length) setActive(num - 1);
+  else if (e.key === 'ArrowRight') setActive((current + 1) % variants.length);
+  else if (e.key === 'ArrowLeft') setActive((current - 1 + variants.length) % variants.length);
+  else if (e.key === 'r' || e.key === 'R') mount(current);
+});
+
+const requested = parseInt(new URLSearchParams(location.search).get('v'), 10);
+setActive(requested >= 1 && requested <= variants.length ? requested - 1 : 0);
+// Enable the slide only after first paint, so load doesn't animate.
+requestAnimationFrame(() => requestAnimationFrame(() => picker.setAttribute('data-ready', '')));
+</script>
+</body>
+</html>

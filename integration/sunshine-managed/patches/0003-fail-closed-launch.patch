@@ -1,0 +1,246 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index 2e254635..d35739cc 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -6,6 +6,7 @@
+ #include <cerrno>
+ #include <codecvt>
+ #include <csignal>
++#include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+ #include <fstream>
+@@ -37,6 +38,7 @@
+ #include "entry_handler.h"
+ #include "globals.h"
+ #include "httpcommon.h"
++#include "jrc_launch_gate.hpp"
+ #include "logging.h"
+ #include "main.h"
+ #include "nvhttp.h"
+@@ -178,6 +180,29 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event)
+  * @param argv The arguments.
+  * @return Process or platform callback exit code.
+  */
++namespace {
++  /**
++   * @brief Report why this managed build refuses to start and how it is meant to be started.
++   *
++   * @param reason Short reason that is written to stderr.
++   */
++  void jrc_refuse_launch(const char *reason) {
++    std::cerr << "JavaRemote managed build: refusing to start (" << reason << "). "
++              << "Start it from the JavaRemote launcher; do not run sunshine.exe directly.\n";
++#ifdef _WIN32
++    // A double-clicked console window closes at once, so the explanation has to be a dialog (its prototype
++    // arrives with the Windows headers that boost::asio pulls in). JRC_SILENT only hides that dialog for
++    // automated verification; it never enables a launch.
++    if (std::getenv("JRC_SILENT") == nullptr) {
++      MessageBoxW(nullptr,
++        L"这是 JavaRemote 的受控构建，不能直接运行。\n\n"
++        "请打开 JavaRemote 启动器，点击「受控Sunshine…」来启动、停止或管理它。",
++        L"JavaRemote 受控 Sunshine", 0x00000040u | 0x00010000u);  // MB_ICONINFORMATION | MB_SETFOREGROUND
++    }
++#endif
++  }
++}  // namespace
++
+ int main(int argc, char *argv[]) {
+   // Deliberately before config, logging, platform setup, workers and listener initialization.
+   // C++/DLL static initialization still occurs before main; this is not a sandbox proof.
+@@ -186,10 +211,17 @@ int main(int argc, char *argv[]) {
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
++  // Fail-closed for this managed distribution: anything but the launcher's fixed command lines is refused here,
++  // before config parsing, logging, capture, drivers, mDNS or listeners (see src/jrc_launch_gate.hpp).
++  const auto jrc_decision = jrc::decide_launch(argc, argv);
++  if (jrc_decision != jrc::launch_decision::allowed) {
++    jrc_refuse_launch(jrc::describe(jrc_decision));
++    return 2;
++  }
+ #ifdef __linux__
+   const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
+   if (privileged_execution && !platf::sanitize_process_environment()) {
+diff --git a/src/jrc_launch_gate.hpp b/src/jrc_launch_gate.hpp
+new file mode 100644
+index 00000000..c9c80ff8
+--- /dev/null
++++ b/src/jrc_launch_gate.hpp
+@@ -0,0 +1,171 @@
++/**
++ * @file src/jrc_launch_gate.hpp
++ * @brief Fail-closed launch gate for the JavaRemote managed build.
++ *
++ * The managed mode is opt-in, so a bare double-click of `sunshine.exe` would otherwise start ordinary upstream
++ * Sunshine. This header decides, from the command line alone, whether this build may start at all. It touches no
++ * global state, starts nothing and is deliberately usable by a standalone check program, so both halves of the
++ * decision - refused and allowed command lines - can be tested without running Sunshine.
++ */
++#pragma once
++
++// standard includes
++#include <fstream>
++#include <string>
++#include <string_view>
++
++namespace jrc {
++
++/**
++ * @brief Outcome of the launch gate.
++ */
++enum class launch_decision {
++  allowed,  ///< The launcher's fixed command line: the launch may proceed.
++  no_arguments,  ///< Started without arguments, e.g. by a double-click.
++  unsupported_argument_count,  ///< More than one argument and no capabilities probe.
++  unsupported_option,  ///< A command-line option such as `--version` or `--creds`.
++  config_not_managed,  ///< No readable config file, or it does not declare the managed mode.
++};
++
++/**
++ * @brief Describe a launch decision.
++ * @param decision The decision returned by decide_launch().
++ * @return Static English text; never null.
++ */
++[[nodiscard]] inline const char *describe(launch_decision decision) noexcept {
++  switch (decision) {
++    case launch_decision::no_arguments: return "started without arguments, e.g. by double-click";
++    case launch_decision::unsupported_argument_count: return "unsupported number of arguments";
++    case launch_decision::unsupported_option: return "command-line options are not supported by this build";
++    case launch_decision::config_not_managed: return "config does not declare jrc_managed_mode = enabled";
++    case launch_decision::allowed: return "allowed";
++  }
++  return "unknown";
++}
++
++namespace detail {
++
++/**
++ * @brief Check that a half-open range of `line` equals `text` exactly (no case folding).
++ * @param line Text to inspect.
++ * @param begin First character of the range.
++ * @param end One past the last character of the range.
++ * @param text Expected text.
++ * @return True when the range is in bounds and equal to `text`.
++ */
++[[nodiscard]] inline bool is(std::string_view line, std::size_t begin, std::size_t end, std::string_view text) noexcept {
++  return begin <= end && end <= line.size() && line.substr(begin, end - begin) == text;
++}
++
++/**
++ * @brief Apply upstream's `name = value` line rules to one configuration line.
++ *
++ * Leading blanks are skipped, `#` starts a comment, the name is the text before the first `=` without
++ * surrounding blanks and the value is the text after it without surrounding blanks.
++ *
++ * @param line One configuration line without its line terminator.
++ * @return True only when the line declares `jrc_managed_mode = enabled`.
++ */
++[[nodiscard]] inline bool line_declares_managed_mode(std::string_view line) noexcept {
++  constexpr std::string_view blank = " \t";
++  constexpr std::string_view trailing = " \t\r";
++  constexpr std::string_view key = "jrc_managed_mode";
++  constexpr std::string_view value = "enabled";
++  const auto begin = line.find_first_not_of(blank);
++  if (begin == std::string_view::npos || line[begin] == '#') {
++    return false;
++  }
++  const auto comment = line.find('#', begin);
++  const auto eq = line.find('=', begin);
++  if (eq == std::string_view::npos || eq >= comment) {
++    return false;
++  }
++  const auto key_end = line.find_last_not_of(blank, eq - 1);  // inclusive
++  const auto value_begin = line.find_first_not_of(blank, eq + 1);
++  if (key_end == std::string_view::npos || key_end < begin || value_begin == std::string_view::npos || value_begin >= comment) {
++    return false;
++  }
++  const auto value_end = line.find_last_not_of(trailing, comment - 1);  // inclusive
++  if (value_end == std::string_view::npos || value_end < value_begin) {
++    return false;
++  }
++  return is(line, begin, key_end + 1, key) && is(line, value_begin, value_end + 1, value);
++}
++
++}  // namespace detail
++
++/**
++ * @brief Check whether a config file declares `jrc_managed_mode = enabled`.
++ *
++ * This is a cheap line scan that mirrors upstream's line rules so the decision can be made before config
++ * parsing. The real parser and the managed-mode preflight still validate the whole profile afterwards.
++ *
++ * @param path Path of the config file named as the single argument.
++ * @return True only when such a line exists and the file is readable and reasonably small.
++ */
++[[nodiscard]] inline bool config_declares_managed_mode(const char *path) noexcept {
++  std::ifstream file(path, std::ios::binary);
++  if (!file) {
++    return false;
++  }
++  constexpr std::string_view utf8_bom = "\xEF\xBB\xBF";
++  std::string line;
++  std::size_t consumed = 0;
++  bool first_line = true;
++  try {
++    while (std::getline(file, line)) {
++      consumed += line.size() + 1;
++      if (consumed > 1024 * 1024) {
++        return false;  // unreasonable profile: refuse instead of guessing
++      }
++      std::string_view view {line};
++      if (first_line) {
++        first_line = false;
++        if (view.starts_with(utf8_bom)) {
++          view.remove_prefix(utf8_bom.size());
++        }
++      }
++      if (detail::line_declares_managed_mode(view)) {
++        return true;
++      }
++    }
++  }
++  catch (...) {
++    return false;  // e.g. allocation failure: refuse rather than start unmanaged
++  }
++  return false;
++}
++
++/**
++ * @brief Decide whether this managed build may start.
++ *
++ * Only the launcher's two fixed command lines may proceed: exactly `--jrc-capabilities` (answered earlier in
++ * `main`), or exactly one argument naming a config file that declares `jrc_managed_mode = enabled`. Everything
++ * else is refused before config parsing, logging, capture, drivers, mDNS or listeners.
++ *
++ * @param argc Argument count as passed to `main`.
++ * @param argv Argument vector as passed to `main`.
++ * @return The launch decision; only launch_decision::allowed lets the process continue.
++ */
++[[nodiscard]] inline launch_decision decide_launch(int argc, char *argv[]) noexcept {
++  for (int i = 1; i < argc; ++i) {
++    if (argv[i] != nullptr && std::string_view {argv[i]} == "--jrc-capabilities") {
++      return launch_decision::allowed;  // its exact shape is validated by the capabilities block in main()
++    }
++  }
++  if (argc == 1) {
++    return launch_decision::no_arguments;
++  }
++  if (argc != 2) {
++    return launch_decision::unsupported_argument_count;
++  }
++  if (argv[1] == nullptr || argv[1][0] == '-') {
++    return launch_decision::unsupported_option;
++  }
++  if (!config_declares_managed_mode(argv[1])) {
++    return launch_decision::config_not_managed;
++  }
++  return launch_decision::allowed;
++}
++
++}  // namespace jrc

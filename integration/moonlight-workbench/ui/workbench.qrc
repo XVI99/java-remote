@@ -1,0 +1,10 @@
+<RCC>
+    <qresource prefix="/jrc">
+        <file>Workbench.qml</file>
+        <file>WorkbenchSelect.qml</file>
+        <file>GlassPane.qml</file>
+        <file>GlassButton.qml</file>
+        <file>WorkbenchTheme.qml</file>
+        <file>glass.frag.qsb</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,279 @@
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+index 3c6da4e5..0c9b8bb1 100644
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -50,6 +50,7 @@
+ #include "display_device.h"
+ #include "file_handler.h"
+ #include "jrc_capture_lease.hpp"
++#include "jrc_privacy_intent.hpp"
+ #include "globals.h"
+ #include "httpcommon.h"
+ #include "input.h"
+@@ -1333,21 +1334,72 @@ namespace confighttp {
+     }
+   }
+ 
+-  void jrcPhysicalCapture(const resp_https_t &response, const req_https_t &request) {
++  jrc::privacy_scope jrcLivePhysicalScope() {
++    const auto epoch = jrc::physical_capture_lease::live_epoch();
++    const auto session = epoch ? rtsp_stream::single_live_video_id() : 0;
++    if (session && epoch == jrc::physical_capture_lease::live_epoch()) return {session, epoch};
++    return {};
++  }
++
++  bool jrcAuthenticateLocal(const resp_https_t &response, const req_https_t &request) {
+     if (!config::sunshine.jrc_managed_mode || config::sunshine.username.empty() ||
+         net::addr_to_normalized_string(request->remote_endpoint().address()) != "127.0.0.1") {
+       response->write(SimpleWeb::StatusCode::client_error_forbidden);
+-      return;
++      return false;
+     }
+-    if (!authenticate(response, request)) return;
++    return authenticate(response, request);
++  }
++
++  void jrcPhysicalCapture(const resp_https_t &response, const req_https_t &request) {
++    if (!jrcAuthenticateLocal(response, request)) return;
+     if (!request->parse_query_string().empty() || request->content.peek() != std::char_traits<char>::eof()) {
+       bad_request(response, "Managed capture status takes no parameters or body");
+       return;
+     }
+-    const auto before = jrc::physical_capture_lease::live_epoch();
+-    const auto session = before ? rtsp_stream::single_live_video_id() : 0;
+-    const bool live = session && before == jrc::physical_capture_lease::live_epoch();
+-    send_response(response, nlohmann::json {{"status", true}, {"session", live ? session : 0}, {"captureEpoch", live ? before : 0}});
++    const auto scope = jrcLivePhysicalScope();
++    const auto intent = jrc::privacy_intents::observe(scope);
++    send_response(response, nlohmann::json {{"status", true}, {"session", scope.session}, {"captureEpoch", scope.capture_epoch},
++                                           {"privacyGrant", intent.grant}, {"privacyRequest", intent.request}, {"privacyEnabled", intent.enabled}});
++  }
++
++  void jrcPrivacyAuthorization(const resp_https_t &response, const req_https_t &request) {
++    if (!jrcAuthenticateLocal(response, request)) return;
++    const auto client_id = get_client_id(request);
++    const auto token = request->header.find("X-CSRF-Token");
++    if (token == request->header.end()) {
++      bad_request(response, "Privacy authorization requires X-CSRF-Token");
++      return;
++    }
++    if (!validate_csrf_token(response, request, client_id) ||
++        !validate_stored_csrf_token(response, request, client_id, token->second) ||
++        !check_content_type(response, request, "application/json")) return;
++    const auto body = request->content.string();
++    if (body.size() > 256 || !request->parse_query_string().empty()) {
++      bad_request(response, "Invalid privacy authorization request");
++      return;
++    }
++    const auto input = nlohmann::json::parse(body, nullptr, false);
++    if (!input.is_object() || input.size() != 3 || !input.contains("session") || !input["session"].is_number_unsigned() ||
++        !input.contains("captureEpoch") || !input["captureEpoch"].is_number_unsigned() ||
++        !input.contains("grant") || !input["grant"].is_number_unsigned()) {
++      bad_request(response, "Invalid privacy authorization fields");
++      return;
++    }
++    const auto session = input["session"].get<uint64_t>();
++    const auto epoch = input["captureEpoch"].get<uint64_t>();
++    const auto grant = input["grant"].get<uint64_t>();
++    if (!session || session > UINT32_MAX || !epoch) {
++      bad_request(response, "Invalid physical capture scope");
++      return;
++    }
++    const jrc::privacy_scope scope {static_cast<uint32_t>(session), epoch};
++    if (grant) {
++      jrc::privacy_intents::revoke(scope, grant);
++      send_response(response, nlohmann::json {{"status", true}, {"grant", 0}});
++    } else {
++      const auto approved = scope == jrcLivePhysicalScope() ? jrc::privacy_intents::authorize(scope) : 0;
++      send_response(response, nlohmann::json {{"status", approved != 0}, {"grant", approved}});
++    }
+   }
+ 
+   /**
+@@ -2643,6 +2695,7 @@ namespace confighttp {
+     if (config::sunshine.jrc_managed_mode) {
+       server.resource["^/api/jrc/shutdown$"]["POST"] = jrcShutdown;
+       server.resource["^/api/jrc/physical-capture$"]["GET"] = jrcPhysicalCapture;
++      server.resource["^/api/jrc/privacy-authorization$"]["POST"] = jrcPrivacyAuthorization;
+     }
+     server.resource["^/api/clients/list$"]["GET"] = getClients;
+     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
+diff --git a/src/jrc_privacy_intent.hpp b/src/jrc_privacy_intent.hpp
+new file mode 100644
+index 00000000..89d65b85
+--- /dev/null
++++ b/src/jrc_privacy_intent.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include <cstdint>
++#include <mutex>
++
++namespace jrc {
++  inline constexpr uint32_t privacy_feature_flag = 0x40000000;
++  inline constexpr uint16_t privacy_control_type = 0x4a71;
++
++  struct privacy_scope {
++    uint32_t session {};
++    uint64_t capture_epoch {};
++    bool operator==(const privacy_scope &) const = default;
++    explicit operator bool() const { return session && capture_epoch; }
++  };
++
++  struct privacy_intent {
++    uint64_t grant {};
++    uint64_t request {};
++    bool enabled {};
++  };
++
++  class privacy_intents {
++  public:
++    static uint64_t authorize(privacy_scope scope) {
++      if (!scope) return 0;
++      std::lock_guard lock {mutex};
++      authorized = scope;
++      current = {++sequence, 0, false};
++      return current.grant;
++    }
++
++    static void revoke(privacy_scope scope, uint64_t grant) {
++      std::lock_guard lock {mutex};
++      if (authorized == scope && current.grant == grant) clear();
++    }
++
++    static void reset() {
++      std::lock_guard lock {mutex};
++      clear();
++    }
++
++    static void drop_session(uint32_t session) {
++      std::lock_guard lock {mutex};
++      if (authorized.session == session) clear();
++    }
++
++    static void request(privacy_scope scope, bool enabled) {
++      std::lock_guard lock {mutex};
++      if (scope && authorized == scope && current.grant) {
++        ++current.request;
++        current.enabled = enabled;
++      }
++    }
++
++    static privacy_intent observe(privacy_scope scope) {
++      std::lock_guard lock {mutex};
++      return scope && authorized == scope ? current : privacy_intent {};
++    }
++
++  private:
++    static void clear() {
++      authorized = {};
++      current = {};
++    }
++
++    inline static std::mutex mutex;
++    inline static privacy_scope authorized {};
++    inline static privacy_intent current {};
++    inline static uint64_t sequence = 0;
++  };
++}
+diff --git a/src/main.cpp b/src/main.cpp
+index 7277294f..76dead3b 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index b296926d..47df8e6e 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -30,6 +30,8 @@ extern "C" {
+ #include "network.h"
+ #include "nvhttp.h"
+ #include "rtsp.h"
++#include "jrc_display_target.hpp"
++#include "jrc_privacy_intent.hpp"
+ #include "stream.h"
+ #include "sync.h"
+ #include "video.h"
+@@ -675,6 +677,7 @@ namespace rtsp_stream {
+     void insert(const std::shared_ptr<stream::session_t> &session) {
+       auto lg = _session_slots.lock();
+       _session_slots->emplace(session);
++      if (config::sunshine.jrc_managed_mode) jrc::privacy_intents::reset();
+       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
+     }
+ 
+@@ -904,7 +907,12 @@ namespace rtsp_stream {
+     std::stringstream ss;
+ 
+     // Tell the client about our supported features
+-    ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
++    auto features = static_cast<uint32_t>(platf::get_capabilities());
++    if (jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name) ||
++        jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      features |= jrc::privacy_feature_flag;
++    }
++    ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
+diff --git a/src/stream.cpp b/src/stream.cpp
+index cdabdbcc..47c89ed2 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -30,6 +30,8 @@
+ #include "platform/common.h"
+ #include "process.h"
+ #include "stream.h"
++#include "jrc_capture_lease.hpp"
++#include "jrc_privacy_intent.hpp"
+ #include "sync.h"
+ #include "system_tray.h"
+ #include "thread_safe.h"
+@@ -1323,7 +1325,18 @@ namespace stream {
+       }
+ 
+       if (config::sunshine.jrc_managed_mode) {
+-        session->privacy_control_activity.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
++        const auto now = std::chrono::steady_clock::now();
++        const auto before = session->privacy_control_activity.exchange(now, std::memory_order_relaxed);
++        if (now - before >= 1500ms) jrc::privacy_intents::drop_session(session->launch_session_id);
++      }
++
++      if (type == jrc::privacy_control_type) {
++        if (config::sunshine.jrc_managed_mode && next_payload.size() == 1 &&
++            (next_payload.front() == 0 || next_payload.front() == 1)) {
++          jrc::privacy_intents::request({session::live_video_id(*session), jrc::physical_capture_lease::live_epoch()},
++                                        next_payload.front() == 1);
++        }
++        return;
+       }
+ 
+       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
+@@ -1923,7 +1936,9 @@ namespace stream {
+ 
+         session->video.lowseq = lowseq;
+         if (sent_video && config::sunshine.jrc_managed_mode) {
+-          session->privacy_video_activity.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
++          const auto now = std::chrono::steady_clock::now();
++          const auto before = session->privacy_video_activity.exchange(now, std::memory_order_relaxed);
++          if (now - before >= 1500ms) jrc::privacy_intents::drop_session(session->launch_session_id);
+         }
+       } catch (const std::exception &e) {
+         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
+@@ -2307,6 +2322,8 @@ namespace stream {
+         return;
+       }
+ 
++      if (config::sunshine.jrc_managed_mode) jrc::privacy_intents::drop_session(session.launch_session_id);
++
+       session.shutdown_event->raise(true);
+     }
+ 

@@ -1,0 +1,15 @@
+{
+  "msys2": {
+    "version": "2026-11-20",
+    "url": "https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.tar.xz",
+    "sha256": "bd267f65e3656706d5e3b27d4f7d6c498e8ee3a54fcc3be200b7079bfc01f74a",
+    "bytes": 42463788
+  },
+  "node": {
+    "version": "v24.24.0",
+    "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+    "sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+    "bytes": 37858374
+  },
+  "systemPathModified": false
+}

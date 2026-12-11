@@ -1,0 +1,23 @@
+name: Build JavaRemote iPad preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-ipad:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check Xcode
+        run: xcodebuild -version
+      - name: Build unsigned iPad app
+        run: bash ./build-ios.sh --unsigned ./build-ipad
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JavaRemote-iPad-unsigned
+          path: build-ipad/JavaRemote-unsigned.ipa
+          if-no-files-found: error

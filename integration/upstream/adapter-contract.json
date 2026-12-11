@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "kind": "design-contract-not-production-code",
+  "productSkeleton": "current-java-repository",
+  "sourceBaseline": "3ced505895a5ed9304e46915d419c51670dc403a",
+  "upstreamRuntimeExecuted": false,
+  "enums": {
+    "EvidenceStatus": ["SOURCE_PROVEN", "RUNTIME_UNVERIFIED", "BLOCKED"],
+    "EngineState": ["NOT_CONFIGURED", "SOURCE_AUDITED", "BINARY_UNVERIFIED", "START_BLOCKED", "STOPPED", "STARTING", "RUNNING", "STOPPING", "FAILED"],
+    "PairingOutcome": ["UNAVAILABLE", "PENDING", "APPROVING", "PAIRED", "REJECTED", "CANCELLED", "TIMED_OUT", "FAILED"],
+    "RestoreStatus": ["NOT_TOUCHED", "PLANNED", "RESTORE_REQUIRED", "RESTORING", "RESTORED", "MANUAL_RECOVERY_REQUIRED"]
+  },
+  "records": {
+    "EngineIdentity": {
+      "sourceId": "Sunshine",
+      "sourceCommit": "40 lowercase hex characters",
+      "baselineKind": "observed-default-HEAD-analysis-only",
+      "binaryPathRef": "opaque owner-controlled reference or null",
+      "binarySha256": "64 lowercase hex characters or null; must hash actual approved executable",
+      "observedVersion": "null until independently verified; never execute unpatched --version",
+      "managedCapabilities": "null until separately approved patched build has side-effect-free contract",
+      "evidenceStatus": "SOURCE_PROVEN for sources only; no implication for binary"
+    },
+    "OwnedLaunchPlan": {
+      "ownedRuntimeRoot": "absolute dedicated package directory; must not be an existing install",
+      "appdataRoot": "absolute executableParent/config; cannot be relocated by config positional argument",
+      "configPath": "absolute path under owned runtime root",
+      "appsPath": "absolute Desktop-only JSON under owned runtime root",
+      "pairingStatePath": "absolute newly owned file; no existing state import",
+      "credentialFilePath": "absolute newly owned username/salt/hash JSON, owner-only ACL",
+      "tlsCertificatePath": "absolute newly owned PEM",
+      "tlsPrivateKeyPath": "absolute newly owned PEM, owner-only ACL",
+      "logPath": "absolute owned path, redaction mandatory",
+      "workingDirectory": "absolute owned directory",
+      "bindAddress": "explicit literal IPv4; phase-one unpatched launch always blocked",
+      "adminBindAddress": "127.0.0.1 required; upstream baseline cannot independently bind it",
+      "addressFamily": "ipv4",
+      "basePort": "integer; reserve whole derived TCP/UDP port set, no availability assumption",
+      "upnp": false,
+      "audioCaptureEnabled": false,
+      "installAudioDrivers": false,
+      "desktopOnly": true,
+      "captureProbeConsent": false,
+      "launchAllowed": false,
+      "gateReasons": ["UNPATCHED_STARTUP_GPU_SIDE_EFFECTS", "WINDOWS_MDNS_NOT_MEDIA_BIND_SCOPED", "INDEPENDENT_LOOPBACK_ADMIN_BIND_REQUIRED", "BINARY_IDENTITY_NOT_VERIFIED", "EXPLICIT_CAPTURE_PROBE_CONSENT_REQUIRED"]
+    },
+    "FreshCredentialFormat": {
+      "scope": "only newly owned files; never inspect or import existing host secrets",
+      "jsonKeys": ["username", "salt", "password"],
+      "saltLength": 16,
+      "saltAlphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-",
+      "passwordField": "UPPERCASE_HEX(reverse_bytes(SHA256(UTF8(cleartextPassword + salt))))",
+      "passwordHexLength": 64,
+      "usernameComparison": "case-insensitive upstream comparison",
+      "hashComparison": "case-sensitive upstream comparison",
+      "cleartextStorage": "backend OS-protected secretRef; never command line, UI payload, logs, or plain JSON",
+      "warnings": ["This is upstream compatibility serialization, not a strong password KDF", "Reverse digest bytes, NOT hex-character order", "Preseed before listeners to avoid unauthenticated first-run password API"]
+    },
+    "AdminSession": {
+      "endpoint": "https://127.0.0.1:<basePort+1> on separately approved managed runtime only",
+      "tlsPeerPinRef": "backend-only owned certificate/SPKI pin; never trust-all",
+      "usernameRef": "backend-only",
+      "secretRef": "OS-protected backend secret reference; never an API response to UI",
+      "csrfToken": "ephemeral backend memory, never persisted or logged",
+      "authScheme": "HTTP Basic over pinned TLS; not Bearer token",
+      "forwardBrowserHeaders": false
+    },
+    "PendingPairing": {
+      "pairingId": "exactly 32 hexadecimal characters returned as pairings[].id",
+      "name": "untrusted upstream display name; escape before rendering",
+      "sourceAddress": "observed socket-peer address from upstream, not verified user identity",
+      "observedAt": "ISO-8601 timestamp",
+      "approvalRequired": true
+    },
+    "PairingApproval": {
+      "pairingId": "exactly 32 hexadecimal characters",
+      "pin": "exactly 4 decimal digits, ephemeral, no logs/database/URL",
+      "name": "1..128 UTF-8 bytes",
+      "confirmedByLocalUser": true,
+      "timeoutPolicy": "allow upstream handshake completion up to configured ping_timeout plus bounded transport margin",
+      "successProof": "upstream status=true AND subsequent real client-list reconciliation; submission alone not success"
+    },
+    "ClientRecord": {
+      "uuid": "opaque upstream identity; never use name as identifier",
+      "name": "untrusted friendly name",
+      "enabled": "boolean from named_certs[]",
+      "observedAt": "ISO-8601 timestamp",
+      "activeSessionTerminationVerified": false
+    },
+    "RevokeResult": {
+      "uuid": "requested upstream identity",
+      "disableSucceeded": "only after upstream returned status=true",
+      "unpairSucceeded": "only after upstream returned status=true",
+      "readbackAbsent": "only after fresh list confirms uuid absent",
+      "activeSessionTerminationVerified": false,
+      "partialFailure": "report step and last confirmed state; do not claim success from UI deletion"
+    },
+    "StreamIntent": {
+      "hostAddress": "explicit approved existing Tailnet/private IP or loopback; not a changed Tailscale configuration",
+      "clientKind": "MoonlightQt or MoonlightiOS; separate matching CommonC reference",
+      "desktopAppId": "from real upstream app list; never hardcode Desktop ID from its name",
+      "width": "positive pixel count",
+      "height": "positive pixel count",
+      "fps": "positive integer",
+      "bitrateKbps": "positive integer; CommonC STREAM_CONFIGURATION.bitrate units",
+      "codec": "explicit client/host negotiated codec",
+      "hdr": false,
+      "audioCaptureEnabled": false,
+      "transport": "existing-tailscale-readonly",
+      "sessionStarted": false,
+      "firstVideoFrameObserved": false,
+      "notes": "Intent only, not decoder/renderer/stream implementation; no native CommonC ABI binding in phase one"
+    },
+    "VirtualDisplayLease": {
+      "upstream": "https://github.com/VirtualDrivers/Virtual-Display-Driver",
+      "sourceCommit": "dc71c439285e29959c10c7597387a713bebdb42d",
+      "license": "MIT",
+      "signatureVerified": false,
+      "minimumOsBuildVerified": false,
+      "installAllowed": false,
+      "controlAllowed": false,
+      "originalTopologyRef": null,
+      "restoreStatus": "NOT_TOUCHED",
+      "blockers": ["NO_DRIVER_INSTALL_AUTHORIZATION", "SIGNED_PACKAGE_NOT_VERIFIED", "EXACT_MINIMUM_OS_BUILD_NOT_PROVEN", "BROAD_NAMED_PIPE_ACL", "NO_SESSION_LEASE_AUTO_RESTORE_PROOF"]
+    }
+  },
+  "upstreamAdminRoutes": [
+    {"method": "GET", "path": "/api/csrf-token", "auth": "Basic", "returns": ["csrf_token"]},
+    {"method": "GET", "path": "/api/pin", "auth": "Basic", "returns": ["pairings[].id", "pairings[].name", "pairings[].address"]},
+    {"method": "POST", "path": "/api/pin", "auth": "Basic+CSRF policy", "json": ["pairing_id", "pin", "name"], "returns": ["status"]},
+    {"method": "DELETE", "path": "/api/pin", "auth": "Basic+CSRF policy", "json": ["pairing_id"], "returns": ["status"]},
+    {"method": "GET", "path": "/api/clients/list", "auth": "Basic", "returns": ["named_certs[].uuid", "named_certs[].name", "named_certs[].enabled", "status"]},
+    {"method": "POST", "path": "/api/clients/update", "auth": "Basic+CSRF policy", "json": ["uuid", "enabled"], "returns": ["status"]},
+    {"method": "POST", "path": "/api/clients/unpair", "auth": "Basic+CSRF policy", "json": ["uuid"], "returns": ["status"]}
+  ],
+  "policy": {
+    "defaultUpstreamAccess": "deny unless separately approved managed runtime is actually running",
+    "revokeSequence": ["POST clients/update enabled=false", "POST clients/unpair", "GET clients/list and confirm absence"],
+    "neverExposeAsGenericProxy": ["/api/config", "/api/apps", "/api/apps/close", "/api/restart", "/api/browse", "/api/logs", "/api/clients/unpair-all", "/api/virtual-input/*"],
+    "firstRunCredentials": "preseed newly owned credentials before listeners; /api/password first-run bypasses Basic and source classification",
+    "noExistingSecrets": true,
+    "noFakeSuccessWhenUnavailable": true,
+    "noTailscaleMutations": true,
+    "noDriverInstallOrPipeCalls": true
+  },
+  "evidence": {
+    "cliAndStartup": "Sunshine src/main.cpp:249-309,465-497;src/config.cpp:2034-2113",
+    "adminRoutes": "Sunshine src/confighttp.cpp:2580-2617",
+    "pairingContracts": "Sunshine src/confighttp.cpp:1900-2018",
+    "authAndCsrf": "Sunshine src/confighttp.cpp:648-688,849-905",
+    "revocation": "Sunshine src/confighttp.cpp:1445-1529;src/nvhttp.cpp:1832-1856",
+    "audioCaptureDisable": "Sunshine src/audio.cpp:165-179;src/config.cpp:1813-1817",
+    "streamIntentFields": "CommonC@81cdfa05e980a706c86f153889ac557eff8be814 src/Limelight.h:50-115",
+    "vddPipe": "VDD@dc71c439285e29959c10c7597387a713bebdb42d Driver.cpp:2340-2355,2410-2447"
+  }
+}

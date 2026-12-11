@@ -1,0 +1,308 @@
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -50,6 +50,7 @@
+ #include "display_device.h"
+ #include "file_handler.h"
+ #include "jrc_capture_lease.hpp"
++#include "jrc_canvas_pick.hpp"
+ #include "jrc_privacy_intent.hpp"
+ #include "globals.h"
+ #include "httpcommon.h"
+@@ -1358,8 +1359,14 @@
+     }
+     const auto scope = jrcLivePhysicalScope();
+     const auto intent = jrc::privacy_intents::observe(scope);
+-    send_response(response, nlohmann::json {{"status", true}, {"session", scope.session}, {"captureEpoch", scope.capture_epoch},
+-                                           {"privacyGrant", intent.grant}, {"privacyRequest", intent.request}, {"privacyEnabled", intent.enabled}});
++    nlohmann::json state {{"status", true}, {"session", scope.session}, {"captureEpoch", scope.capture_epoch},
++                          {"privacyGrant", intent.grant}, {"privacyRequest", intent.request}, {"privacyEnabled", intent.enabled}};
++#ifdef _WIN32
++    const auto pick = jrc::canvas_pick_intents::observe(scope);
++    if (!pick.empty() && jrc::canvas_pick_current(pick) && scope == jrcLivePhysicalScope() &&
++        pick == jrc::canvas_pick_intents::observe(scope)) state["canvasPick"] = pick;
++#endif
++    send_response(response, state);
+   }
+ 
+   void jrcPrivacyAuthorization(const resp_https_t &response, const req_https_t &request) {
+diff --git a/src/jrc_canvas_pick.hpp b/src/jrc_canvas_pick.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/jrc_canvas_pick.hpp
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++
++#include "jrc_privacy_intent.hpp"
++
++namespace jrc {
++  inline constexpr uint32_t canvas_pick_feature_flag = 0x20000000;
++  inline constexpr uint16_t canvas_pick_control_type = 0x4a72;
++
++#ifdef _WIN32
++  std::string canvas_pick_target(int x, int y, int frame_width, int frame_height);
++  bool canvas_pick_current(std::string_view target);
++#endif
++
++  struct canvas_point {
++    int x, y;
++  };
++
++  // Match the SDR encoder's aspect-fit viewport and reject the padded area.
++  inline std::optional<canvas_point> canvas_pick_point(int x, int y, int frame_width, int frame_height,
++                                                       int canvas_width, int canvas_height) {
++    if (x < 0 || y < 0 || x >= frame_width || y >= frame_height || canvas_width <= 0 || canvas_height <= 0) {
++      return std::nullopt;
++    }
++    const float scale = std::min(float(frame_width) / canvas_width, float(frame_height) / canvas_height);
++    const float left = (frame_width - canvas_width * scale) * 0.5f;
++    const float top = (frame_height - canvas_height * scale) * 0.5f;
++    const float inverse = 1.0f / scale;
++    const float local_x = (x - left) * inverse;
++    const float local_y = (y - top) * inverse;
++    if (local_x < 0 || local_y < 0 || local_x >= canvas_width || local_y >= canvas_height) return std::nullopt;
++    return canvas_point {static_cast<int>(local_x), static_cast<int>(local_y)};
++  }
++
++  // An encrypted nomination carries no authority to change the daemon profile.
++  // The local manager reads it while this capture and paired viewer are still live.
++  class canvas_pick_intents {
++    using clock = std::chrono::steady_clock;
++
++  public:
++    static bool request(privacy_scope scope, std::string target, clock::time_point now = clock::now()) {
++      if (!scope || target.empty()) return false;
++      std::lock_guard lock {mutex};
++      if (current.scope == scope && now < current.expires) return false;
++      current = {scope, std::move(target), now + std::chrono::seconds(2)};
++      return true;
++    }
++
++    static std::string observe(privacy_scope scope, clock::time_point now = clock::now()) {
++      std::lock_guard lock {mutex};
++      return scope && current.scope == scope && now < current.expires ? current.target : std::string {};
++    }
++
++    static void forget(uint32_t session) {
++      std::lock_guard lock {mutex};
++      if (current.scope.session == session) current = {};
++    }
++
++  private:
++    struct intent {
++      privacy_scope scope;
++      std::string target;
++      clock::time_point expires;
++    };
++
++    inline static std::mutex mutex;
++    inline static intent current {};
++  };
++}
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"virtualDisplayPrivacy":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"virtualDisplayPrivacy":true,"canvasPointSelection":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -55,6 +55,7 @@
+ #include "src/input.h"
+ #include "src/jrc_display_target.hpp"
+ #include "src/jrc_capture_lease.hpp"
++#include "src/jrc_canvas_pick.hpp"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "src/video.h"
+@@ -202,7 +203,7 @@
+       }
+       RECT bounds {geometry.position.x, geometry.position.y, geometry.position.x + static_cast<LONG>(geometry.width),
+                    geometry.position.y + static_cast<LONG>(geometry.height)};
+-      result = jrc::canvas_tile_t {source.adapterId, name.viewGdiDeviceName, bounds};
++      result = jrc::canvas_tile_t {source.adapterId, name.viewGdiDeviceName, bounds, *path};
+     }
+     return result;
+   }
+@@ -286,7 +287,8 @@
+   bool same_canvas_layout(const canvas_layout_t &first, const canvas_layout_t &second) {
+     return first.virtual_lease == second.virtual_lease && first.tiles.size() == second.tiles.size() && EqualRect(&first.bounds, &second.bounds) &&
+            std::equal(first.tiles.begin(), first.tiles.end(), second.tiles.begin(), [](const auto &a, const auto &b) {
+-             return a.name == b.name && same_adapter(a.adapter, b.adapter) && EqualRect(&a.bounds, &b.bounds);
++             return a.target_path == b.target_path && a.name == b.name && same_adapter(a.adapter, b.adapter) &&
++                    EqualRect(&a.bounds, &b.bounds);
+            });
+   }
+ 
+@@ -326,6 +328,29 @@
+   bool canvas_view_live(std::string_view view) {
+     std::lock_guard lock {view_mutex};
+     return live_view(view);
++  }
++
++  std::string canvas_pick_target(int x, int y, int frame_width, int frame_height) {
++    std::lock_guard lock {view_mutex};
++    if (!live_view(active_view) || !active_layout.virtual_lease.empty() || active_layout.tiles.size() < 2) return {};
++    const auto &bounds = active_layout.bounds;
++    const auto local = canvas_pick_point(x, y, frame_width, frame_height, bounds.right - bounds.left, bounds.bottom - bounds.top);
++    if (!local) return {};
++    const POINT point {bounds.left + local->x, bounds.top + local->y};
++    for (const auto &tile : active_layout.tiles) {
++      if (PtInRect(&tile.bounds, point)) return tile.target_path;
++    }
++    return {};
++  }
++
++  bool canvas_pick_current(std::string_view target) {
++    if (!has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name) || target.empty()) return false;
++    const auto current = resolve_canvas_layout();
++    if (!current) return false;
++    std::lock_guard lock {view_mutex};
++    return live_view(active_view) && same_canvas_layout(active_layout, *current) &&
++           std::any_of(active_layout.tiles.begin(), active_layout.tiles.end(),
++                       [&](const auto &tile) { return tile.target_path == target; });
+   }
+ 
+   bool move_canvas_cursor(std::string_view view, float x, float y, int &desktop_x, int &desktop_y) {
+diff --git a/src/platform/windows/jrc_canvas.h b/src/platform/windows/jrc_canvas.h
+--- a/src/platform/windows/jrc_canvas.h
++++ b/src/platform/windows/jrc_canvas.h
+@@ -11,6 +11,7 @@
+     LUID adapter;
+     std::wstring name;
+     RECT bounds;
++    std::string target_path;
+   };
+ 
+   struct canvas_layout_t {
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -30,6 +30,7 @@
+ #include "network.h"
+ #include "nvhttp.h"
+ #include "rtsp.h"
++#include "jrc_canvas_pick.hpp"
+ #include "jrc_display_target.hpp"
+ #include "jrc_privacy_intent.hpp"
+ #include "stream.h"
+@@ -916,6 +917,11 @@
+         jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       features |= jrc::privacy_feature_flag;
+     }
++#ifdef _WIN32
++    if (jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      features |= jrc::canvas_pick_feature_flag;
++    }
++#endif
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -31,6 +31,8 @@
+ #include "process.h"
+ #include "stream.h"
+ #include "jrc_capture_lease.hpp"
++#include "jrc_canvas_pick.hpp"
++#include "jrc_display_target.hpp"
+ #include "jrc_privacy_intent.hpp"
+ #include "sync.h"
+ #include "system_tray.h"
+@@ -512,6 +514,7 @@
+     std::chrono::steady_clock::time_point pingTimeout;  ///< Deadline for receiving the next client ping.
+     std::atomic<std::chrono::steady_clock::time_point> privacy_control_activity {};
+     std::atomic<std::chrono::steady_clock::time_point> privacy_video_activity {};
++    std::atomic<uint64_t> canvas_pick_epoch {};
+ 
+     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;  ///< Shared broadcast context retained while the session is active.
+ 
+@@ -1327,7 +1330,10 @@
+       if (config::sunshine.jrc_managed_mode) {
+         const auto now = std::chrono::steady_clock::now();
+         const auto before = session->privacy_control_activity.exchange(now, std::memory_order_relaxed);
+-        if (now - before >= 1500ms) jrc::privacy_intents::drop_session(session->launch_session_id);
++        if (now - before >= 1500ms) {
++          jrc::privacy_intents::drop_session(session->launch_session_id);
++          jrc::canvas_pick_intents::forget(session->launch_session_id);
++        }
+ #ifdef _WIN32
+         if (!session->client_cert.empty() && session->config.controlProtocolType == 13 &&
+             (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2)) {
+@@ -1342,6 +1348,29 @@
+           jrc::privacy_intents::request({session::live_video_id(*session), jrc::physical_capture_lease::live_epoch()},
+                                         next_payload.front() == 1);
+         }
++        return;
++      }
++
++      if (type == jrc::canvas_pick_control_type) {
++#ifdef _WIN32
++        const auto &view = config::video.output_name;
++        if (next_payload.size() == 4 && jrc::has_canvas_target(config::sunshine.jrc_managed_mode, view) &&
++            (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2)) {
++          const auto epoch = session->canvas_pick_epoch.load(std::memory_order_acquire);
++          const auto viewer = session::live_video_id(*session);
++          if (viewer && epoch && epoch == jrc::physical_capture_lease::live_epoch()) {
++            const auto coordinate = [&](size_t offset) {
++              return (static_cast<uint8_t>(next_payload[offset]) << 8) | static_cast<uint8_t>(next_payload[offset + 1]);
++            };
++            const auto &format = session->config.monitor;
++            auto target = jrc::canvas_pick_target(coordinate(0), coordinate(2), format.width, format.height);
++            if (epoch == jrc::physical_capture_lease::live_epoch() &&
++                jrc::canvas_pick_intents::request({viewer, epoch}, std::move(target))) {
++              BOOST_LOG(info) << "JavaRemote received a selection on a live physical canvas";
++            }
++          }
++        }
++#endif
+         return;
+       }
+ 
+@@ -1944,7 +1973,16 @@
+         if (sent_video && config::sunshine.jrc_managed_mode) {
+           const auto now = std::chrono::steady_clock::now();
+           const auto before = session->privacy_video_activity.exchange(now, std::memory_order_relaxed);
+-          if (now - before >= 1500ms) jrc::privacy_intents::drop_session(session->launch_session_id);
++          if (now - before >= 1500ms) {
++            jrc::privacy_intents::drop_session(session->launch_session_id);
++            jrc::canvas_pick_intents::forget(session->launch_session_id);
++          }
++          if (jrc::has_canvas_target(true, config::video.output_name) &&
++              session->canvas_pick_epoch.load(std::memory_order_relaxed) == 0) {
++            // Once this RTSP view begins, a replacement capture never inherits its pick coordinates.
++            const auto epoch = jrc::physical_capture_lease::live_epoch();
++            if (epoch) session->canvas_pick_epoch.store(epoch, std::memory_order_release);
++          }
+         }
+       } catch (const std::exception &e) {
+         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
+@@ -2328,7 +2366,10 @@
+         return;
+       }
+ 
+-      if (config::sunshine.jrc_managed_mode) jrc::privacy_intents::drop_session(session.launch_session_id);
++      if (config::sunshine.jrc_managed_mode) {
++        jrc::privacy_intents::drop_session(session.launch_session_id);
++        jrc::canvas_pick_intents::forget(session.launch_session_id);
++      }
+ 
+       session.shutdown_event->raise(true);
+     }

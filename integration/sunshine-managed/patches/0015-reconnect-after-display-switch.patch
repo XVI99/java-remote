@@ -1,0 +1,132 @@
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -62,6 +62,7 @@
+ #include "platform/permissions.h"
+ #include "process.h"
+ #include "rtsp.h"
++#include "stream.h"
+ #include "system_tray.h"
+ #include "utility.h"
+ #include "uuid.h"
+@@ -1413,7 +1414,7 @@
+    * @brief Stop only this managed daemon through the normal shutdown path.
+    * No request parameters; authentication and the existing CSRF policy still apply.
+    */
+-  void jrcShutdown(const resp_https_t &response, const req_https_t &request) {
++  void jrcShutdown(const resp_https_t &response, const req_https_t &request, bool display_switch) {
+     if (!config::sunshine.jrc_managed_mode || config::sunshine.username.empty() ||
+         net::addr_to_normalized_string(request->remote_endpoint().address()) != "127.0.0.1") {
+       response->write(SimpleWeb::StatusCode::client_error_forbidden);
+@@ -1438,9 +1439,15 @@
+     }
+     send_response(response, nlohmann::json {{"status", true}});
+     // Stop only after the response has been sent, off the HTTP handler thread.
+-    response->send([](const auto &ec) {
++    response->send([display_switch](const auto &ec) {
+       if (!ec) {
+-        task_pool.push([]() { lifetime::exit_sunshine(0, true); });
++        task_pool.push([display_switch]() {
++          static bool shutdown_queued = false; // Accessed only on the task-pool thread.
++          if (shutdown_queued) return;
++          shutdown_queued = true;
++          if (display_switch) stream::mark_display_switch_shutdown();
++          lifetime::exit_sunshine(0, true);
++        });
+       }
+     });
+   }
+@@ -2700,7 +2707,12 @@
+     server.resource["^/api/apps/([0-9]+)$"]["DELETE"] = deleteApp;
+     server.resource["^/api/apps/close$"]["POST"] = closeApp;
+     if (config::sunshine.jrc_managed_mode) {
+-      server.resource["^/api/jrc/shutdown$"]["POST"] = jrcShutdown;
++      server.resource["^/api/jrc/shutdown$"]["POST"] = [](const auto &response, const auto &request) {
++        jrcShutdown(response, request, false);
++      };
++      server.resource["^/api/jrc/shutdown-for-display-switch$"]["POST"] = [](const auto &response, const auto &request) {
++        jrcShutdown(response, request, true);
++      };
+       server.resource["^/api/jrc/physical-capture$"]["GET"] = jrcPhysicalCapture;
+       server.resource["^/api/jrc/privacy-authorization$"]["POST"] = jrcPrivacyAuthorization;
+     }
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"virtualDisplayPrivacy":true,"canvasPointSelection":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"virtualDisplayPrivacy":true,"canvasPointSelection":true,"displaySwitchReconnect":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -922,6 +922,7 @@
+       features |= jrc::canvas_pick_feature_flag;
+     }
+ #endif
++    if (config::sunshine.jrc_managed_mode) features |= stream::JRC_DISPLAY_RECONNECT_FEATURE;
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -85,6 +85,11 @@
+ using namespace std::literals;
+ 
+ namespace stream {
++  static std::atomic<bool> display_switch_shutdown {false};
++
++  void mark_display_switch_shutdown() {
++    display_switch_shutdown.store(true, std::memory_order_release);
++  }
+ 
+   /**
+    * @brief Enumerates supported socket options.
+@@ -1465,13 +1470,13 @@
+     }
+ 
+     // Let all remaining connections know the server is shutting down
+-    // reason: graceful termination
+-    std::uint32_t reason = 0x80030023;
++    const bool switching_display = display_switch_shutdown.load(std::memory_order_acquire);
++    constexpr uint32_t graceful_shutdown = 0x80030023u;
++    constexpr uint32_t display_switch = 0xe04a5243u;
+ 
+     control_terminate_t plaintext;
+     plaintext.header.type = packetTypes[IDX_TERMINATION];
+     plaintext.header.payloadLength = sizeof(plaintext.ec);
+-    plaintext.ec = util::endian::big<uint32_t>(reason);
+ 
+     std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+       encrypted_payload;
+@@ -1482,6 +1487,10 @@
+ 
+       // We may not have gotten far enough to have an ENet connection yet
+       if (session->control.peer) {
++        const bool can_resume = switching_display && session->config.controlProtocolType == 13 &&
++                                (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) &&
++                                (session->config.mlFeatureFlags & JRC_DISPLAY_RECONNECT_FEATURE);
++        plaintext.ec = util::endian::big<uint32_t>(can_resume ? display_switch : graceful_shutdown);
+         auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+ 
+         if (server->send(payload, session->control.peer)) {
+diff --git a/src/stream.h b/src/stream.h
+--- a/src/stream.h
++++ b/src/stream.h
+@@ -19,6 +19,10 @@
+   constexpr auto VIDEO_STREAM_PORT = 9;  ///< GameStream base-port offset used for the video UDP stream.
+   constexpr auto CONTROL_PORT = 10;  ///< GameStream base-port offset used for the control channel.
+   constexpr auto AUDIO_STREAM_PORT = 11;  ///< GameStream base-port offset used for the audio UDP stream.
++
++  // JavaRemote extension to the negotiated control stream.
++  constexpr uint32_t JRC_DISPLAY_RECONNECT_FEATURE = 0x10000000u;
++  void mark_display_switch_shutdown();
+ 
+   struct session_t;
+ 

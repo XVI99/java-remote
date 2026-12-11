@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN" data-login="code" data-native-probe="off">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#10151e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>远程桌面</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="desktop-video.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M8 10l2 2 5-5"/></svg>
+      <h1>远程桌面</h1>
+    </div>
+    <span id="connectionState" class="state" role="status">未连接</span>
+  </header>
+  <main>
+    <section id="viewer" class="viewer" aria-label="Windows 远程桌面">
+      <div class="viewer-bar">
+        <div class="display-info">
+          <span id="displayName" class="display-name">主显示器</span>
+          <span id="frameInfo" class="frame-info"></span>
+        </div>
+        <div class="viewer-actions">
+          <button id="displayAction" type="button" class="tool-button display-action" aria-expanded="false" aria-controls="displayChoices" hidden disabled></button>
+          <label class="control-switch"><input id="controlEnabled" type="checkbox" disabled aria-label="启用远程输入"><span>控制</span></label>
+          <div class="zoom-buttons" role="group" aria-label="画面缩放">
+            <button id="zoomOutButton" type="button" class="tool-button zoom-button" title="缩小画面" aria-label="缩小画面" disabled>−</button>
+            <button id="zoomInButton" type="button" class="tool-button zoom-button" title="放大画面" aria-label="放大画面" disabled>+</button>
+          </div>
+          <button id="fullscreenButton" type="button" class="tool-button" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg>
+            <span id="fullscreenLabel">全屏</span>
+          </button>
+          <details id="viewerMenu" class="viewer-menu">
+            <summary class="tool-button">更多</summary>
+            <div class="menu-panel">
+              <div class="menu-section">
+                <div class="stream-choices">
+                  <p class="stream-mode">当前画质 <strong id="streamModeText">PNG 文字清晰</strong></p>
+                  <label id="desktopVideoOption" class="menu-toggle" hidden><input id="desktopVideoEnabled" type="checkbox" aria-describedby="desktopVideoState" disabled>开启视频（预览）</label>
+                </div>
+                <div id="desktopVideoSettings" class="desktop-video-settings" hidden role="group" aria-label="视频预览设置">
+                  <label for="desktopVideoQuality">视频画质
+                    <select id="desktopVideoQuality" aria-describedby="desktopVideoSettingsHint">
+                      <option value="economy">省流 · 初始 1.5 Mbps</option><option value="clear">清晰 · 2 Mbps</option>
+                      <option value="hd" selected>高清 · 8 Mbps</option><option value="original">原画 · 30 Mbps</option>
+                      <option value="auto">自动 · 初始 4 Mbps</option><option value="custom">自定义 · 本次 1–30 Mbps</option>
+                    </select>
+                  </label>
+                  <label for="desktopVideoFps">请求帧率
+                    <select id="desktopVideoFps" aria-describedby="desktopVideoSettingsHint">
+                      <option value="30" selected>30 fps</option><option value="60">60 fps</option>
+                      <option value="90">90 fps</option><option value="144">144 fps</option>
+                    </select>
+                  </label>
+                  <label id="desktopVideoCustomOption" class="desktop-video-wide" for="desktopVideoCustom" hidden>自定义目标码率（Mbps）
+                    <input id="desktopVideoCustom" type="number" inputmode="numeric" min="1" max="30" step="1" value="8" aria-describedby="desktopVideoCustomHint">
+                    <input id="desktopVideoCustomSlider" type="range" min="1" max="30" step="1" value="8" aria-label="粗调目标码率，每格 1 Mbps" aria-describedby="desktopVideoCustomHint">
+                    <small id="desktopVideoCustomHint" class="muted">本次运行上限 30 Mbps；产品上限 500 Mbps 尚未开放，不代表原生支持。</small>
+                  </label>
+                  <button id="desktopVideoApply" class="tool-button desktop-video-wide" type="button" disabled>应用并重启视频</button>
+                  <p id="desktopVideoSettingsHint" class="muted desktop-video-wide">编辑仅修改草稿；下次手动开启或点击应用才提交。帧率与码率是目标而非实测；不支持的组合会明确拒绝，继续 PNG。</p>
+                </div>
+                <p id="desktopVideoState" class="muted" role="status" hidden></p>
+                <button id="desktopVideoPlay" class="tool-button menu-link" type="button" hidden>点按播放视频</button>
+                <p id="desktopVideoDiagnostics" class="muted desktop-video-diagnostics" hidden></p>
+                <div id="displayPicker" class="display-picker" hidden>
+                  <label for="displaySelect">显示器</label>
+                  <select id="displaySelect" aria-describedby="displayState" disabled></select>
+                </div>
+                <p id="displayState" class="muted" role="status" hidden></p>
+                <a id="nativeVideoCheck" class="tool-button menu-link" href="/native-video-check.html" target="_blank" rel="noopener" hidden>原生视频自检</a>
+                <a id="webrtcCheck" class="tool-button menu-link" href="/webrtc-check.html" target="_blank" rel="noopener" hidden>WebRTC 播放自检</a>
+              </div>
+              <div class="menu-section">
+                <label for="viewMode">显示模式</label>
+                <select id="viewMode"><option value="fit">适应窗口</option><option value="actual">原始像素 1:1</option><option value="custom" disabled>自定缩放</option></select>
+                <p class="muted">放大后可关闭控制并滑动画面。若系统不允许全屏，按「全屏」仍可铺满网页，地址栏可能保留。</p>
+              </div>
+              <div class="menu-section">
+                <div class="menu-toggles">
+                  <label class="menu-toggle"><input id="privacyEnabled" type="checkbox" aria-describedby="privacyState privacyHint" disabled>隐私屏</label>
+                  <label class="menu-toggle"><input id="statusOverlayEnabled" type="checkbox" disabled>状态叠加</label>
+                </div>
+                <p id="privacyState" class="muted">连接后可用</p>
+                <p id="privacyHint" class="muted">Windows 可在远控运行中授权或撤销；授权不会自动覆黑。隐私屏遮蔽一块或两块扩展物理屏，本机按 Ctrl+Alt+Shift+F9 紧急退出。</p>
+              </div>
+              <div class="menu-section">
+                <label for="remoteText">发送文本</label>
+                <textarea id="remoteText" maxlength="4096" rows="3" aria-describedby="textWarning" placeholder="输入要粘贴到远端的文本"></textarea>
+                <p id="textWarning" class="muted">开启控制后可发送，会替换被控端剪贴板并粘贴。</p>
+                <div class="text-actions"><span id="textCount" class="muted">0 / 4096</span><button id="sendTextButton" type="button" class="tool-button" disabled>发送</button></div>
+              </div>
+              <div class="menu-section menu-actions">
+                <button id="releaseButton" type="button" class="tool-button" disabled>释放按键</button>
+                <button id="statusButton" type="button" class="tool-button" disabled>采集状态</button>
+                <button id="forgetButton" type="button" class="tool-button warn" hidden>断开并忘记</button>
+              </div>
+              <p id="diagnostic" class="diagnostic muted" role="status"></p>
+            </div>
+          </details>
+          <button id="disconnectButton" type="button" class="tool-button warn" hidden>断开</button>
+        </div>
+      </div>
+      <div class="display-region">
+        <div id="viewport" class="viewport fit">
+          <div id="surface" class="surface">
+            <div id="screenStack" class="screen-stack">
+              <video id="desktopVideo" class="desktop-video" autoplay muted playsinline disablepictureinpicture disableremoteplayback x-webkit-airplay="deny" aria-hidden="true"></video>
+              <canvas id="screen" width="1" height="1" tabindex="-1" aria-label="远程屏幕：启用控制后点击聚焦；触屏单指点选或拖动"></canvas>
+              <div id="displayChoices" class="display-choices" role="group" aria-label="从总览选取显示器" hidden></div>
+            </div>
+          </div>
+        </div>
+        <div id="screenOverlay" class="overlay">
+          <div class="connection-card">
+            <div class="card-kicker"><span class="kicker-dot"></span> Windows 工作区</div>
+            <div class="connection-message" aria-live="polite">
+              <h2 id="overlayTitle">连接到 Windows</h2>
+              <p id="overlayDetail">输入被控电脑终端显示的口令。连接后默认只查看画面。</p>
+            </div>
+            <form id="connectForm" method="post" autocomplete="off">
+              <div id="phoneField" class="login-field" hidden>
+                <label for="phone">手机号</label>
+                <input id="phone" type="tel" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="16" placeholder="输入本机设置的手机号" disabled>
+              </div>
+              <div class="login-field">
+                <label id="accessLabel" for="token">连接口令</label>
+                <input id="token" type="password" autocomplete="off" spellcheck="false" required maxlength="128" placeholder="输入口令">
+              </div>
+              <label id="rememberOption" class="remember-option" hidden>
+                <input id="rememberBrowser" type="checkbox" aria-describedby="rememberHint">
+                <span>记住此浏览器 <small id="rememberHint">下次自动连接 · 共用设备请取消勾选</small></span>
+              </label>
+              <button id="connectButton" type="submit" class="primary-button">连接桌面</button>
+            </form>
+            <div id="rememberedActions" class="remembered-actions" hidden>
+              <button id="reconnectButton" type="button" class="primary-button">重新连接</button>
+              <button id="forgetOfflineButton" type="button" class="quiet-button">忘记此浏览器</button>
+            </div>
+            <p id="connectFeedback" class="diagnostic muted" role="status"></p>
+          </div>
+        </div>
+        <div id="statusOverlay" class="status-overlay" role="group" aria-label="本次会话状态" hidden>
+          <span id="statElapsed" title="本次会话时长"></span>
+          <span id="statTransport" title="PNG 网页协议或 WebRTC 媒体协议，不表示底层路由"></span>
+          <span id="statFps" title="近 5 秒实际画布提交或浏览器视频呈现帧率"></span>
+          <span id="statBitrate" title="PNG：取帧 JSON 载荷速率；视频：实际收到的 RTP 视频载荷速率（可用时）及编码目标；不是接收能力上限"></span>
+          <span id="statRtt" title="状态 JSON 请求至读完响应的往返耗时，不是网络 ping"></span>
+          <span id="statFrameMs" title="PNG 解码和提交平均耗时，或视频解码及呈现帧数"></span>
+          <span id="statFailures" title="PNG 取帧失败率或视频 ICE/DTLS 状态，不是网络丢包率"></span>
+          <span id="statSource" title="源画面与实际输出像素尺寸，不受网页缩放影响"></span>
+        </div>
+        <div class="viewer-notices">
+          <p id="desktopVideoNotice" class="privacy-notice" role="status" hidden></p>
+          <p id="privacyNotice" class="privacy-notice" role="status" hidden></p>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

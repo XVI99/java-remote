@@ -1,0 +1,9 @@
+# Build output (rebuild with build.ps1)
+/build/
+/dist/
+# Downloaded Go SDK / module cache (2.4 GB, never commit)
+/tools/
+# Local logs and packaged archives
+*.log
+*.zip
+/integration/sunshine-managed/build-env/logs/

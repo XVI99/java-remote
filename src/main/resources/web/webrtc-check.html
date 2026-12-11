@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebRTC 播放自检</title>
+  <link rel="stylesheet" href="webrtc-check.css">
+  <script src="webrtc-check.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>WebRTC 播放自检</h1>
+    <p>只测试一个移动方块，不传桌面、麦克风或系统声音。<strong>不需要复制粘贴。</strong></p>
+    <section aria-labelledby="ipad-step">
+      <h2 id="ipad-step">1. 在 iPad 上</h2>
+      <button type="button" id="prepare">开始接收</button>
+      <div id="codeCard" class="code-card" hidden>
+        <span>在 Windows 输入这 6 位数字（3 分钟内）</span>
+        <output id="code" aria-label="一次性测试码"></output>
+      </div>
+    </section>
+    <section aria-labelledby="windows-step">
+      <h2 id="windows-step">2. 在 Windows 浏览器打开同一页</h2>
+      <label for="codeInput">iPad 显示的 6 位码</label>
+      <div class="controls">
+        <input id="codeInput" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" spellcheck="false" placeholder="输入 6 位码">
+        <button type="button" id="send">发送测试画面</button>
+      </div>
+    </section>
+    <div class="controls status">
+      <p id="result" role="status" aria-live="polite">两端打开同一网页后，从 iPad 的「开始接收」开始。</p>
+      <button type="button" id="stop" disabled>停止</button>
+    </div>
+    <pre id="diagnostic" class="diagnostic" aria-label="媒体连接诊断" hidden></pre>
+    <video id="preview" width="640" height="360" playsinline muted controls aria-label="iPad 收到的测试动画" hidden></video>
+    <canvas id="testCard" width="640" height="360" aria-label="Windows 正在发送的方块；保持此页在前台" hidden></canvas>
+    <p class="note">发送时保持 Windows 自检页在前台。iPad 上的方块持续移动才说明收到了画面。此页不会启用桌面流畅档。</p>
+  </main>
+</body>
+</html>
