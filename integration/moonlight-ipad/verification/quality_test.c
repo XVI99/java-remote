@@ -73,7 +73,35 @@ static void liveFormatTest(void) {
     puts("PASS iPad live resolution and FPS, debounce, owner, serial, rejection and timeout");
 }
 
+static void congestedQueueTest(void) {
+    JRStreamRate rate = JRInitialRate(true);
+    JRSampleRate(&rate, 3, 1u<<8, 18, 2);
+    JRSampleRate(&rate, 6, (2u<<8)|12u, 238, 12);
+    JRSampleRate(&rate, 9, (3u<<8)|10u, 238, 5);
+    JRSampleRate(&rate, 12, (4u<<8)|12u, 238, 4);
+    assert(rate.target == 422);
+    JRSampleRate(&rate, 15, 5u<<8, 232, 2);
+    JRSampleRate(&rate, 18, (6u<<8)|1u, 237, 4);
+    assert(rate.target < 420 && rate.target >= 370);
+    int drained = rate.target;
+    for (unsigned i=7; i<=10; ++i) JRSampleRate(&rate, i*3., i<<8, 18, 2);
+    assert(rate.target > drained && rate.probing);
+    JRSampleRate(&rate, 33, 11u<<8, 100, 3);
+    JRSampleRate(&rate, 36, 12u<<8, 110, 3);
+    assert(rate.target <= drained && rate.target >= drained*95/100);
+
+    rate = JRInitialRate(true);
+    JRSampleRate(&rate, 3, 1u<<8, 18, 2);
+    JRSampleRate(&rate, 6, (2u<<8)|55u, 238, 12);
+    assert(rate.target == 650);
+    JRSampleRate(&rate, 9, (3u<<8)|55u, 238, 6);
+    JRSampleRate(&rate, 12, (4u<<8)|55u, 238, 4);
+    assert(rate.target == 325);
+    puts("PASS persistent loss, residual queue drain and bounded rollback of an unsuccessful probe");
+}
+
 int main(void) {
+    congestedQueueTest();
     liveFormatTest();
     JRLinkCounters counters = {0};
     uint32_t video, recovered, failed;

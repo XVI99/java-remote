@@ -30,7 +30,8 @@ typedef struct {
     bool pathSettled;
     int previousRtt, rising, mild;
     int previousLimit;
-    double reducedAt;
+    double reducedAt, lastLossAt;
+    int probeStart;
     bool probing;
     JRLinkWindow link;
 } JRStreamRate;
@@ -91,6 +92,17 @@ static inline bool JRNewQueue(const JRStreamRate *rate, int rtt) {
 static inline void JRProbeQueue(JRStreamRate *rate, double now, int rtt, bool gradual) {
     if (!JRNewQueue(rate,rtt)) return;
     const int floor = !rate->delayProbed ? 800 : gradual ? 650 : 400;
+    // During recovery the target may already be below the normal path-change
+    // floor. If the latest increase fills a queue, unwind just that probe with
+    // a small drain margin. Keep the negotiated legacy floor intact.
+    if (rate->probing && rate->previousLimit && rate->target < 800 && rtt > rate->baseline + 50) {
+        const int rollback = rate->probeStart * 95 / 100;
+        if (JRReduceRate(rate,now,88,rollback > 200 ? rollback : 200)) {
+            rate->delayPeak = rtt;
+            rate->delayProbed = true;
+            return;
+        }
+    }
     if (JRReduceRate(rate,now,80,floor) || rate->target <= floor) {
         rate->delayPeak = rtt;
         rate->delayProbed = true;
@@ -171,13 +183,17 @@ static inline void JRSampleRate(JRStreamRate *rate, double now, uint32_t report,
         // Streaks must describe adjacent reports, never a stale burst replayed on resume.
         rate->bad = rate->good = rate->mild = rate->rising = rate->stableCount = rate->floorLoss = 0;
         rate->previousRtt = -1;
+        rate->lastLossAt = 0;
         if (gap) {
             rate->delayProbed = rate->probing = false;
             rate->previousLimit = 0;
+            rate->probeStart = 0;
             rate->baseline = clean ? rtt : -1;
             rate->delayBand = rate->delayPeak = 0;
         }
     }
+    const bool recentLoss = rate->lastLossAt > 0 && now - rate->lastLossAt <= 9;
+    if (loss >= 2) rate->lastLossAt = now;
     rate->sampledAt = now;
     if (valid && (rate->baseline < 0 || rtt < rate->baseline)) {
         if (rtt < rate->baseline - 20) rate->delayBand = 0;
@@ -235,7 +251,13 @@ static inline void JRSampleRate(JRStreamRate *rate, double now, uint32_t report,
     } else rate->floorLoss = 0;
     if (rate->changedAt && now - rate->changedAt < 5.5) return;
 
-    if (loss && rate->floorLoss >= 5 && rate->target > 100) {
+    // A large cut can land just above capacity. Loss then becomes intermittent
+    // while the queue stays full. Allow a small follow-up on fresh evidence
+    // without teaching the controller that a full queue is the new baseline.
+    const bool residual = recentLoss && !rate->probing && rate->target < 800 && loss < 2;
+    if (delay && rate->previousLimit && rate->target > 200 && (residual || rate->mild >= 2)) {
+        JRReduceRate(rate,now,90,200);
+    } else if (loss && rate->floorLoss >= 5 && rate->target > 100) {
         if (JRReduceRate(rate,now,loss >= 8 ? 70 : 88,100)) rate->floorLoss = 0;
     } else if (loss >= 8 || rate->bad >= 2) {
         if (!loss && valid) JRProbeQueue(rate,now,rtt,gradual);
@@ -244,7 +266,12 @@ static inline void JRSampleRate(JRStreamRate *rate, double now, uint32_t report,
                 rate->delayProbed = true;
                 rate->delayPeak = rtt;
             }
-            JRReduceRate(rate,now,loss >= 8 ? 65 : 80,200);
+            // A second severe report with a full queue warrants faster relief.
+            // A single blackout, a failed upward probe or a route change alone
+            // never takes the large step.
+            const bool persistent = recentLoss && delay && rate->previousLimit && rate->target > 200 && !rate->probing;
+            const int percent = persistent && loss >= 25 ? 50 : loss >= 8 ? 65 : 80;
+            JRReduceRate(rate,now,percent,200);
         }
     } else if (rate->mild >= 3 || (loss==1 && delay && rate->mild>=2)) {
         JRReduceRate(rate,now,90,above ? 200 : 500);
@@ -253,20 +280,22 @@ static inline void JRSampleRate(JRStreamRate *rate, double now, uint32_t report,
         // Slow probing near a recent failed target avoids repeated overshoot.
         const int limit = rate->previousLimit;
         const double sinceCut = now - rate->reducedAt;
-        int next = rate->target + (rate->probing ? 180 : 80);
-        if (limit && sinceCut < 24 && next > limit*94/100)
-            next = limit*94/100;
+        const int increase = !rate->probing ? 80 : limit ? 200 : 180;
+        int next = rate->target + increase;
+        if (limit && sinceCut < 24 && next > limit*96/100)
+            next = limit*96/100;
         else if (limit && sinceCut < 30 && next > limit)
             next = limit + limit / 100;
         // Keep steps small near the last failure, or when even a modest
         // queue persists inside a previously learned jitter band.
-        const bool nearLimit = rate->target <= limit*110/100 &&
+        const bool nearLimit = rate->target <= limit*115/100 &&
                                (rate->probing || rate->target <= 500 || rate->target >= limit*82/100);
         if (limit && (nearLimit || rtt > rate->baseline + 12)) {
             const int gentle = rate->target + rate->target / 9;
             if (next > gentle) next = gentle;
         }
         if (next <= rate->target) return;
+        rate->probeStart = rate->target;
         rate->target = next > 1000 ? 1000 : next;
         rate->good = 0;
         rate->changedAt = now;
