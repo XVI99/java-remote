@@ -56,7 +56,7 @@ fi
 
 cp "$root/Lucide-LICENSE.txt" "$app/"
 cp "$root/LICENSE.txt" "$app/Moonlight-LICENSE.txt"
-xcrun lipo -verify_arch arm64 "$app/JavaRemote"
+xcrun lipo "$app/JavaRemote" -verify_arch arm64
 package="$output/Packaging"
 mkdir -p -- "$package/Payload"
 ditto "$app" "$package/Payload/JavaRemote.app"

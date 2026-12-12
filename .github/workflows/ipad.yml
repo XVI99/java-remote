@@ -27,3 +27,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Launch iPad simulator in light and dark mode
+        timeout-minutes: 9
+        run: bash integration/moonlight-ipad/check-simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('screenshots/*.png') != ''
+        with:
+          name: iPad-visual-check
+          path: screenshots/*.png
+          retention-days: 1

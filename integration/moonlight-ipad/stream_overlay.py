@@ -161,7 +161,13 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '    __weak id<ConnectionCallbacks> _callbacks;')
     edit('Limelight/Stream/Connection.m', 'static id<ConnectionCallbacks> _callbacks;',
          'static __weak id<ConnectionCallbacks> _callbacks;')
-    edit('Limelight/Input/AbsoluteTouchHandler.m', '    StreamView* view;', '    __weak StreamView* view;')
+    absolute = 'Limelight/Input/AbsoluteTouchHandler.m'
+    edit(absolute, '    StreamView* view;', '    __weak StreamView* view;')
+    edit(absolute, '    // Raise the left click and start a right click',
+         '    if (!view.userInteractionEnabled || !lastTouchDown) return;\n    // Raise the left click and start a right click')
+    edit(absolute, '        // Left button up on finger up', '''        if (!lastTouchDown) return;
+        lastTouchDown = nil;
+        // Left button up on finger up''')
     edit('Limelight/Input/RelativeTouchHandler.m', '    UIView* view;', '    __weak UIView* view;')
     patch_input(stock, edit)
 
@@ -236,7 +242,48 @@ def patch_input(stock, edit):
                 ''' + ('heldKeys[key] = press;' if down == 'YES' else '[heldKeys removeObjectForKey:key];'))
     edit(view, '- (void)textFieldDidEndEditing:(UITextField *)textField {', '''- (void)textFieldDidEndEditing:(UITextField *)textField {
     isInputingText = false;''')
-    edit(view, '    NSString* inputText = textField.text;', '''    if (!self.userInteractionEnabled || textField.markedTextRange) return;
-    NSString* inputText = textField.text;''')
+    # LiSend* already queues reliable packets. Enqueue committed text and both
+    # halves of a software keypress in order on the UI thread. Otherwise delayed
+    # GCD work could inject additional input after switching to watch mode.
+    start = contents.index('    NSString* inputText = textField.text;')
+    end = contents.index('    // Reset text field back to known state', start)
+    edit(view, contents[start:end], '''    if (!self.userInteractionEnabled || textField.markedTextRange) return;
+    NSString *text = textField.text;
+    if (!text.length) {
+        LiSendKeyboardEvent(0x08, KEY_ACTION_DOWN, 0);
+        LiSendKeyboardEvent(0x08, KEY_ACTION_UP, 0);
+    } else {
+        if ([text hasPrefix:@"0"]) text = [text substringFromIndex:1];
+        struct KeyEvent key = {0};
+        if (text.length == 1)
+            key = [KeyboardSupport translateKeyEvent:[text characterAtIndex:0] withModifierFlags:0];
+        if (key.keycode) [self sendLowLevelEvent:key];
+        else if (text.length) {
+            NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (data.length && data.length <= 4096) LiSendUtf8TextEvent(data.bytes, (unsigned int)data.length);
+        }
+    }
+
+''')
+    start = contents.index('    dispatch_async(', contents.index('- (void)sendLowLevelEvent:'))
+    end = contents.index('\n}', start)
+    edit(view, contents[start:end], '''    if (!self.userInteractionEnabled) return;
+    if (event.modifier) LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_DOWN, event.modifier);
+    LiSendKeyboardEvent2(event.keycode, KEY_ACTION_DOWN, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+    LiSendKeyboardEvent2(event.keycode, KEY_ACTION_UP, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+    if (event.modifier) LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_UP, event.modifier);''')
+    for signature in (
+        '- (void)toolbarButtonClicked:(UIButton *)sender {',
+        '- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {',
+        '- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {',
+        '- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {',
+        '- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {',
+        '- (void)mouseWheelMovedContinuous:(UIPanGestureRecognizer *)gesture {',
+        '- (void)mouseWheelMovedDiscrete:(UIPanGestureRecognizer *)gesture {',
+        '- (void)sendStylusHoverEvent:(UIHoverGestureRecognizer*)gesture API_AVAILABLE(ios(13.0)) {',
+    ):
+        edit(view, signature, signature + '\n    if (!self.userInteractionEnabled) return;')
+    edit(view, '    // This method is called when the "Return" key is pressed.',
+         '    if (!self.userInteractionEnabled) return NO;')
     edit(view, '- (BOOL)canBecomeFirstResponder {\n    return YES;', '- (BOOL)canBecomeFirstResponder {\n    return self.userInteractionEnabled;')
     edit(view, '    NSString *charset = ', '    if (!self.userInteractionEnabled) return @[];\n    NSString *charset = ')

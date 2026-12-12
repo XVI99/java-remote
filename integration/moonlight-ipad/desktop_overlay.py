@@ -84,8 +84,8 @@ def apply(files, edit):
     for part in ('JavaRemoteDesktop.h', 'JavaRemoteDesktop.inc'):
         files[f'{root}/{part}'] = (HERE / part).read_text(encoding='utf-8')
     controls = f'{root}/JavaRemoteStreamControls.inc'
-    edit(controls, '- (void)viewDidLayoutSubviews {', '- (void)viewDidLayoutSubviews {\n    if (_jrcReady && !CGSizeEqualToSize(_jrcLastSize, _scrollView.bounds.size)) [self jrcPositionDesktop];')
-    edit(controls, '- (void)jrcUpdateStats {', '- (void)jrcUpdateStats {\n    [self jrcRefreshDesktop];')
+    edit(controls, '    [super viewDidLayoutSubviews];', '    [super viewDidLayoutSubviews];\n    if (_jrcReady && !CGSizeEqualToSize(_jrcLastSize, _scrollView.bounds.size)) [self jrcPositionDesktop];')
+    edit(controls, '        [weakSelf jrcUpdateStats];', '        [weakSelf jrcRefreshDesktop];\n        [weakSelf jrcUpdateStats];')
     stream = f'{root}/StreamFrameViewController.m'
     files[f'{root}/JavaRemoteDesktopClient.inc'] = (HERE / 'JavaRemoteDesktopClient.inc').read_text(encoding='utf-8')
     edit(stream, '@implementation StreamFrameViewController {', '#if !TARGET_OS_TV\n#import <os/proc.h>\n#include "JavaRemoteDesktopClient.inc"\n#endif\n@implementation StreamFrameViewController {')
@@ -105,13 +105,25 @@ def apply(files, edit):
                 self->_jrcLaunchScreens = nil;''')
     edit('Limelight/Stream/StreamConfiguration.h', '@property NSString* host;', '''@property NSString* host;
 @property (nonatomic, copy) NSArray *jrScreens;''')
+    # Account-based discovery does not populate the Moonlight codec flags.
+    # Reuse the serverinfo already fetched by StreamManager before starting RTSP.
+    info = '    // Only perform this check on GFE (as indicated by MJOLNIR in state value)'
+    edit('Limelight/Stream/StreamManager.m', info, """#if !TARGET_OS_TV
+    _config.serverCodecModeSupport = [[serverInfoResp getStringTag:@"ServerCodecModeSupport"] intValue];
+    if ((_config.width > 4096 || _config.height > 4096) && !(_config.serverCodecModeSupport & 0x100)) {
+        double factor = 4096.0 / MAX(_config.width, _config.height);
+        _config.width = 2 * (int)(_config.width * factor / 2);
+        _config.height = 2 * (int)(_config.height * factor / 2);
+    }
+#endif
+""" + info)
     anchor = '    _streamConfig.width = [streamSettings.width intValue];'
     edit(main, anchor, anchor + '''
 #if !TARGET_OS_TV
     _streamConfig.jrScreens = _jrcLaunchScreens;
     CGSize raster = JRRaster(_jrcLaunchScreens, CGSizeMake(_streamConfig.width, _streamConfig.height));
     if ((raster.width <= 4096 && raster.height <= 4096) ||
-        (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) && (app.host.serverCodecModeSupport & 0x100))) {
+        VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
         _streamConfig.width = (int)raster.width;
         _streamConfig.height = (int)raster.height;
     }
