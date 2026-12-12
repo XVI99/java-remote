@@ -2,7 +2,7 @@
 # No system PATH change, no service, no installer execution. Existing directories are never overwritten.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent         # integration/sunshine-managed
-$dev = 'D:\DevTools'
+$dev = if ($env:JRC_TOOLS_DIR) { $env:JRC_TOOLS_DIR } else { Join-Path $env:LOCALAPPDATA 'giantsRemote-build' }
 $downloads = Join-Path $dev '_downloads'
 [IO.Directory]::CreateDirectory($downloads) | Out-Null
 
@@ -20,22 +20,11 @@ $node = @{
   Target = Join-Path $dev 'node-v24.24.0-win-x64'
 }
 
-function Get-Proxy {
-  param([string[]]$Candidates = @('http://127.0.0.1:7890','http://127.0.0.1:7897'))
-  foreach ($candidate in $Candidates) {
-    & curl.exe --proxy $candidate --silent --show-error --fail --location --head --connect-timeout 5 --max-time 15 'https://github.com/msys2/msys2-installer/releases/tag/2026-11-20' 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { return $candidate }
-  }
-  return ''
-}
-$proxy = Get-Proxy
-if (-not $proxy) { throw 'No configured local proxy can reach GitHub; refusing to guess another network route.' }
-$proxyArgs = @('--proxy', $proxy)
-
+# curl inherits proxy settings from the environment without logging them.
 function Fetch([string]$Url, [string]$Path) {
   if (Test-Path -LiteralPath $Path) { Write-Host "exists: $Path"; return }
   $tmp = "$Path.part-$([Guid]::NewGuid().ToString('N'))"
-  & curl.exe @proxyArgs --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 900 --retry 2 --output $tmp $Url
+  & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 900 --retry 2 --output $tmp $Url
   if ($LASTEXITCODE -ne 0) { throw "download failed: $Url" }
   [IO.File]::Move($tmp, $Path)
 }
@@ -92,7 +81,7 @@ if (-not (Test-Path -LiteralPath $node.Target)) {
 
 $record = [ordered]@{
   fetchedAt = (Get-Date).ToString('o')
-  proxy = 'existing local proxy (address only, no credentials)'
+  proxy = 'environment'
   msys2 = [ordered]@{ version = $msys2.Version; url = $msys2.Base; sha256 = $actual; target = $msys2.Target; bytes = (Get-Item $archive).Length }
   node = [ordered]@{ version = $node.Version; url = $node.Base; sha256 = $nodeActual; target = $node.Target; bytes = (Get-Item $nodeZip).Length }
   systemPathModified = $false

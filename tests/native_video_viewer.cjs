@@ -10,7 +10,7 @@ const web = join(__dirname, '../src/main/resources/web');
 const html = readFileSync(join(web, 'native-video-check.html'), 'utf8');
 const script = readFileSync(join(web, 'native-video-check.js'), 'utf8');
 const css = readFileSync(join(web, 'native-video-check.css'), 'utf8');
-const IP = '100.75.81.4', CODE = '028953', KEY = 'A'.repeat(31) + '_', NEXT_KEY = 'B'.repeat(31) + '-';
+const IP = '100.64.9.5', CODE = '028953', KEY = 'A'.repeat(31) + '_', NEXT_KEY = 'B'.repeat(31) + '-';
 const H264 = 'packetization-mode=1;level-asymmetry-allowed=1;profile-level-id=42e01f';
 const candidate = (id, ip, { protocol = 'udp', type = 'host', port = 49200, component = 1 } = {}) =>
   `a=candidate:${id} ${component} ${protocol} 2122260223 ${ip} ${port} typ ${type}`;
@@ -188,8 +188,8 @@ function expectRequestPolicy(client) {
 }
 
 test('dedicated Chinese receive-only markup has an inline muted player and 48px controls', () => {
-  assert.match(html, /JavaRemote · Native · 仅测试/);
-  assert.match(html, /Windows：在 JavaRemote 启动器点「原生视频自检」/);
+  assert.match(html, /giantsRemote · Native · 仅测试/);
+  assert.match(html, /Windows：在 giantsRemote 启动器点「原生视频自检」/);
   assert.match(html, /<input[^>]*inputmode="numeric"[^>]*maxlength="6"/);
   assert.match(html, /<video[^>]*autoplay muted playsinline/);
   assert.match(html, /点按播放/);
@@ -202,7 +202,7 @@ test('candidate-free offer, prioritized H264, filtered complete answer, and actu
   const offer = sdp('recvonly', [candidate('1', 'ipad-hidden.local'), candidate('2', '192.168.2.3'), 'a=end-of-candidates'])
     .replace('0.0.0.0', '203.0.113.55');
   const valid = candidate('7', IP), answer = sdp('sendonly', [
-    candidate('2', '100.75.81.5'), candidate('3', '100.128.2.7'), candidate('4', IP, { type: 'srflx' }),
+    candidate('2', '100.64.9.7'), candidate('3', '100.128.2.7'), candidate('4', IP, { type: 'srflx' }),
     candidate('5', IP, { protocol: 'tcp' }), candidate('6', IP, { component: 2 }), candidate('8', 'server.local'),
     candidate('9', IP, { port: 0 }), valid + ' raddr 203.0.113.22 rport 9', valid,
     'a=remote-candidates:1 203.0.113.66 4451', 'a=rtcp:9 IN IP4 203.0.113.66'
@@ -330,7 +330,7 @@ test('bounded ICE gathering with Safari without codec preferences, and loopback 
 
 test('unsafe and rejected remote candidates are not interpreted as a selected route', async () => {
   const wrongHost = setup();
-  Object.assign(wrongHost.native, ready(sdp('sendonly', [candidate('1', '127.0.0.1'), candidate('2', '100.75.81.45')])));
+  Object.assign(wrongHost.native, ready(sdp('sendonly', [candidate('1', '127.0.0.1'), candidate('2', '100.64.9.6')])));
   await wrongHost.submit();
   assert.deepEqual(wrongHost.peers[0].trace, ['recvonly']);
   assert.match(wrongHost.text, /未提供与本页地址一致的私网 UDP 候选/);

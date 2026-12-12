@@ -74,6 +74,40 @@ public:
         data()->packets.store(packets);
         data()->lost.store(lost);
     }
+    void rateTelemetry(bool enabled, int loss, int ratio) {
+        if (!memory.isAttached()) return;
+        data()->adaptive.store(enabled);
+        data()->lossPercent.store(loss);
+        data()->ratePermille.store(ratio);
+    }
+    void setRateLimit(int kbps) {
+        if (memory.isAttached()) data()->rateLimit.store(kbps);
+    }
+    void allowTextures(bool value) { if(memory.isAttached())data()->textures.store(value); }
+    bool permitsTextures(){return memory.isAttached() && data()->textures.load();}
+    void setFrameRate(int fps){ if(memory.isAttached())data()->streamFps.store(fps); }
+    int frameRate(){ return memory.isAttached() ? data()->streamFps.load() : 0; }
+    void setScreen(const QString& key, bool selectable) {
+        if (!memory.isAttached()) return;
+        data()->activeScreen.store(key.toULongLong());
+        data()->selectable.store(selectable);
+    }
+    QString activeScreen() {
+        const auto number = memory.isAttached() ? data()->activeScreen.load() : 0;
+        return number ? QString::number(number) : QString();
+    }
+    bool canSelectScreen() { return memory.isAttached() && data()->selectable.load(); }
+    int rateLimit() { return memory.isAttached() ? data()->rateLimit.load() : 0; }
+    // Mode and target travel together independently of control, privacy and input.
+    bool requestRate(int request) {
+        if (!request || !memory.isAttached() || (data()->command.load() & Close)) return false;
+        data()->pendingRate.store(request);
+        return true;
+    }
+    int takeRate() { return memory.isAttached() ? data()->pendingRate.exchange(0) : 0; }
+    bool adaptive() { return memory.isAttached() && data()->adaptive.load(); }
+    int lossPercent() { return memory.isAttached() ? data()->lossPercent.load() : -1; }
+    int ratePermille() { return memory.isAttached() ? data()->ratePermille.load() : 1000; }
     int rtt() { return memory.isAttached() ? data()->rtt.load() : -1; }
     int jitter() { return memory.isAttached() ? data()->jitter.load() : -1; }
     quint32 packets() { return memory.isAttached() ? data()->packets.load() : 0; }
@@ -132,6 +166,12 @@ private:
         std::atomic<quint64> frameSpecification{0};
         std::atomic<quint32> inputRead{0},inputWrite{0},releaseInput{0};
         Input inputs[512]{};
+        std::atomic<int> adaptive{0}, lossPercent{-1}, ratePermille{1000};
+        std::atomic<int> rateLimit{0}, pendingRate{0};
+        std::atomic<quint64> activeScreen{0};
+        std::atomic<bool> selectable{false};
+        std::atomic<int> streamFps{0};
+        std::atomic<bool> textures{false};
     };
     static_assert(sizeof(Memory)<=16384,"Control state exceeds its owned mapping");
     Memory* data() { return static_cast<Memory*>(memory.data()); }

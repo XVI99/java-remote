@@ -1,27 +1,55 @@
-"""Package only our own application/source/docs; never include UU samples or local secrets."""
-import pathlib,zipfile,hashlib
-ROOT=pathlib.Path(__file__).resolve().parent
-files=[]
-for folder in ('src','tests'):
-    files.extend(p for p in (ROOT/folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts)
-# Network-helper source only: never package tools/ (downloaded Go SDK) or module cache.
-helper=ROOT/'network-helper'
-if helper.is_dir():
-    for name in ('go.mod','go.sum','main.go','edge.go','edge_test.go','build.ps1','notices.ps1','linked-modules.txt','AUDIT.md'):
-        p=helper/name
-        if p.is_file():files.append(p)
-files.extend(ROOT/p for p in ('build.ps1','run.ps1','test.ps1','README.md','TESTING.md','.gitignore','dist/java-remote.jar','build/http-smoke-result.json','package_release.py'))
-if (ROOT/'THIRD-PARTY-NOTICES.md').is_file():files.append(ROOT/'THIRD-PARTY-NOTICES.md')
-if (ROOT/'dist/network-helper.exe').is_file():files.append(ROOT/'dist/network-helper.exe')
-path=ROOT/'java-remote-selfuse.zip'
-with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as z:
-    for p in sorted(files):
-        if not p.is_file():raise FileNotFoundError(p)
-        z.write(p,p.relative_to(ROOT).as_posix())
-with zipfile.ZipFile(path) as z:
-    assert z.testzip() is None
-    assert 'dist/java-remote.jar' in z.namelist()
-    assert not any(n.startswith('tools/') for n in z.namelist()),'Go SDK must never be packaged'
-print('ZIP:',path)
-print('Files:',len(files),'Bytes:',path.stat().st_size)
-print('SHA256:',hashlib.sha256(path.read_bytes()).hexdigest())
+"""Prepare the legacy offline archive from allowlisted sources and reviewed binaries."""
+import hashlib
+import io
+from pathlib import Path
+import runpy
+import zipfile
+
+ROOT = Path(__file__).resolve().parent
+checks = runpy.run_path(str(ROOT / "packaging/check_public.py"))
+SOURCE_TYPES = {".java", ".html", ".css", ".js", ".py", ".cjs"}
+HELPER = ("go.mod", "go.sum", "main.go", "edge.go", "edge_test.go", "build.ps1",
+          "notices.ps1", "linked-modules.txt", "AUDIT.md")
+EXTRA = ("build.ps1", "run.ps1", "test.ps1", "README.md", "TESTING.md", ".gitignore",
+         "package_release.py", "packaging/check_public.py", "THIRD-PARTY-NOTICES.md",
+         "lib/jna-5.17.0.jar", "build/legacy/java-remote.jar")
+
+
+def entries():
+    known = checks["git"]("ls-files", "-co", "--exclude-standard", "-z", "--", "src", "tests")
+    files = {name for name in known.decode().split("\0") if Path(name).suffix in SOURCE_TYPES}
+    files.update(EXTRA)
+    for name in HELPER:
+        if (ROOT / "network-helper" / name).is_file():
+            files.add("network-helper/" + name)
+    if (ROOT / "build/legacy/network-helper.exe").is_file():
+        files.add("build/legacy/network-helper.exe")
+    return sorted(files)
+
+
+def main():
+    review = checks["Review"]()
+    # Keep local diagnostics, runtime state and accidental build-tree additions out.
+    names = entries()
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in names:
+            path = ROOT / name
+            if not path.is_file() or path.resolve() != path or path.is_symlink():
+                raise ValueError("A required path is missing or redirected")
+            data = path.read_bytes()
+            review.inspect(name, data, source=not name.startswith("build/"))
+            if review.problems:
+                raise ValueError("Legacy archive blocked by privacy review " + repr(review.problems[:5]))
+            archive.writestr(name, data)
+    with zipfile.ZipFile(payload) as archive:
+        if archive.testzip() is not None or "build/legacy/java-remote.jar" not in archive.namelist():
+            raise ValueError("Incomplete legacy archive")
+    path = ROOT / "build/legacy/java-remote-selfuse.zip"
+    path.write_bytes(payload.getvalue())
+    print(f"Legacy archive {path.name}, {len(names)} entries")
+    print("SHA256", hashlib.sha256(payload.getvalue()).hexdigest())
+
+
+if __name__ == "__main__":
+    main()

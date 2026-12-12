@@ -1,4 +1,4 @@
-name: Build JavaRemote iPad preview
+name: Build giantsRemote iPad preview
 
 on:
   workflow_dispatch:
@@ -18,6 +18,7 @@ jobs:
         run: bash ./build-ios.sh --unsigned ./build-ipad
       - uses: actions/upload-artifact@v4
         with:
-          name: JavaRemote-iPad-unsigned
-          path: build-ipad/JavaRemote-unsigned.ipa
+          name: giantsRemote-iPad-unsigned
+          retention-days: 1
+          path: build-ipad/giantsRemote-iPad.ipa*
           if-no-files-found: error

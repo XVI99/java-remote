@@ -1,58 +1,82 @@
+// MainFrameViewController owns the stream segue. Selection stays local to the
+// workbench until the user explicitly starts a connection.
 - (void)updateHosts {
-    [hostScrollView.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    if (!hostScrollView) return;
+    if (!_jrcWorkbench) {
+        _jrcWorkbench = [[JRWorkbenchView alloc] initWithFrame:hostScrollView.bounds];
+        _jrcWorkbench.delegate = self;
+        _jrcWorkbench.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [hostScrollView addSubview:_jrcWorkbench];
+    }
+    [_jrcWorkbench showHosts:[[self jrcAccountHosts] sortedArrayUsingSelector:@selector(compareName:)]
+                     account:[self jrcAccountName] status:[self jrcAccountStatus]];
+}
 
-    NSArray<TemporaryHost *> *devices;
-    @synchronized (hostList) {
-        devices = [[hostList allObjects] sortedArrayUsingSelector:@selector(compareName:)];
+- (void)jrcShowQuality {
+    JRQualityController *settings = [JRQualityController new];
+    __weak MainFrameViewController *weakSelf = self;
+    settings.didSave = ^{ [weakSelf updateHosts]; };
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:settings];
+    sheet.modalPresentationStyle = UIModalPresentationFormSheet;
+    sheet.preferredContentSize = CGSizeMake(510, UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory) ? 640 : 464);
+    [self presentViewController:sheet animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+}
+
+- (void)jrcLaunchDesktop {
+    TemporaryHost *host = _selectedHost;
+    NSString *account = [self jrcAccountName];
+    NSString *endpoint = host.activeAddress;
+    NSData *certificate = host.serverCert;
+    if (!host || !account.length || !endpoint.length || !certificate.length) {
+        [self pairFailed:@"未能确认主机地址和配对证书。请重新连接。"];
+        return;
     }
 
-    UILabel *heading = [UILabel new];
-    heading.text = devices.count ? @"设备" : @"连接到一台电脑";
-    heading.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle1];
-    heading.adjustsFontForContentSizeCategory = YES;
-    heading.numberOfLines = 0;
-    heading.accessibilityTraits |= UIAccessibilityTraitHeader;
+    // Read a fresh list from this paired host, never a cached app or the first
+    // entry in the list. The server can change the Desktop ID between launches.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        HttpManager *manager = [[HttpManager alloc] initWithAddress:endpoint httpsPort:host.httpsPort
+                                                       serverCert:certificate];
+        AppListResponse *response = [AppListResponse new];
+        NSURLRequest *request = [manager newAppListRequest];
+        if (request) {
+            [manager executeRequestSynchronously:[HttpRequest requestForResponse:response withUrlRequest:request]];
+        }
+        TemporaryApp *desktop = nil;
+        if ([response isStatusOk]) {
+            for (TemporaryApp *app in [response getAppList]) {
+                if (app.id.length && app.name.length && [app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame) {
+                    desktop = app;
+                    break;
+                }
+            }
+        }
 
-    UIStackView *list = [[UIStackView alloc] initWithArrangedSubviews:@[heading]];
-    list.translatesAutoresizingMaskIntoConstraints = NO;
-    list.axis = UILayoutConstraintAxisVertical;
-    list.spacing = 12;
-    if (!devices.count) {
-        UILabel *explanation = [UILabel new];
-        explanation.text = @"输入 Windows 主机的 Tailscale IPv4，配对后即可连接。";
-        explanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-        explanation.adjustsFontForContentSizeCategory = YES;
-        explanation.textColor = UIColor.secondaryLabelColor;
-        explanation.numberOfLines = 0;
-        [list addArrangedSubview:explanation];
-    }
-
-    for (TemporaryHost *device in devices) {
-        UIButton *row = [[UIComputerView alloc] initWithComputer:device andCallback:self];
-        [list addArrangedSubview:row];
-        [row.heightAnchor constraintGreaterThanOrEqualToConstant:54].active = YES;
-    }
-
-    UIButton *add = [[UIComputerView alloc] initForAddWithCallback:self];
-    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[add, [UIView new]]];
-    actions.spacing = 8;
-    [list addArrangedSubview:actions];
-    [add.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-    [hostScrollView addSubview:list];
-
-    UILayoutGuide *frame = hostScrollView.frameLayoutGuide;
-    UILayoutGuide *content = hostScrollView.contentLayoutGuide;
-    NSLayoutConstraint *horizontal = [list.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-40];
-    horizontal.priority = UILayoutPriorityDefaultHigh;
-    [NSLayoutConstraint activateConstraints:@[
-        horizontal,
-        [content.widthAnchor constraintEqualToAnchor:frame.widthAnchor],
-        [list.widthAnchor constraintLessThanOrEqualToConstant:620],
-        [list.centerXAnchor constraintEqualToAnchor:frame.centerXAnchor],
-        [list.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
-        [list.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
-    ]];
-
-    [self updateHostShortcuts];
-    [self updateTitle];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_selectedHost != host) return;
+            [self hideLoadingFrame:^{
+                if (self->_selectedHost != host) return;
+                [self showHostSelectionView];
+                [self updateHosts];
+                if (![account isEqualToString:[self jrcAccountName]] ||
+                    ![[self jrcAccountHosts] containsObject:host] ||
+                    ![host.activeAddress isEqualToString:endpoint] ||
+                    ![host.serverCert isEqualToData:certificate] ||
+                    UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+                if (!desktop) {
+                    NSString *message = [response isStatusOk]
+                        ? @"这台电脑未提供 Desktop。请检查 Windows 端的远程桌面配置。"
+                        : @"未能读取远程桌面信息。请检查网络和设备配对状态后重试。";
+                    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法打开桌面"
+                        message:message preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                    [self presentViewController:alert animated:YES completion:nil];
+                    return;
+                }
+                desktop.host = host;
+                [self prepareToStreamApp:desktop];
+                [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+            }];
+        });
+    });
 }

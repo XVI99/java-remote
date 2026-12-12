@@ -10,7 +10,7 @@ import java.util.function.LongPredicate;
 
 /** Pure selection fixtures and one temporary loopback UDP bind. Never sends a datagram. */
 public final class TailnetRtcCandidatesTest {
-    private static final String TAILNET = "100.99.1.3";
+    private static final String TAILNET = "100.64.9.10";
     private static final String HEADER = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=sendonly\r\n";
     private static final LongPredicate BROWSER = pid -> pid == 11;
     private static int checked;

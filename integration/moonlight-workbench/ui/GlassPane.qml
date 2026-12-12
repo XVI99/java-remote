@@ -5,11 +5,13 @@ Item {
     property Item backdrop
     property point sampleOrigin
     property bool solid: false
-    property real radius: 14
+    property real radius: 12
     property color tint: "#3a3a3c"
     property color edgeColor: "#1affffff"
     readonly property int inset: 34
-    readonly property bool glassAvailable: !solid && backdrop !== null && GraphicsInfo.api !== GraphicsInfo.Software
+    // Never sample a hidden or zero-sized panel. Software rendering uses the solid fallback.
+    readonly property bool glassAvailable: visible && width > 0 && height > 0 && !solid &&
+        backdrop !== null && GraphicsInfo.api !== GraphicsInfo.Software
 
     ShaderEffectSource {
         id: sample

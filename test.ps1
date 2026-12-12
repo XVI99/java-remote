@@ -11,7 +11,8 @@ $tests = Join-Path $PSScriptRoot 'build\test-classes'
 New-Item -ItemType Directory -Force $tests | Out-Null
 $suites = @('CoreTest', 'NetworkBridgeTest', 'PrivacyControllerTest', 'TailnetRtcCandidatesTest', 'NativeVideoCheckTest', 'DesktopVideoProfileTest', 'DesktopVideoSessionTest', 'CaptureModeLifecycleTest', 'TailscaleStatusTest', 'SunshineCredentialsTest', 'SunshineManagedProfileTest', 'SunshineBackendTest', 'SunshineDevicesTest', 'SunshineWindowsJobTest')
 $suites += @('VirtualDisplaySessionTest', 'VirtualDisplayChannelTest', 'VirtualDisplayModeTest', 'VirtualDisplayHeadlessTest',
-    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest')
+    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest', 'WorkbenchSupervisorTest')
+$suites += @('TransferStorageTest', 'FileTransfersTest', 'TransferClipboardTest')
 $compileSuites = $suites + @('SunshineTestFixture') # shared fixture, no main()
 $testSources = $compileSuites | ForEach-Object { Join-Path $PSScriptRoot ('src\test\java\localremote\' + $_ + '.java') }
 & javac -encoding UTF-8 --release 17 -cp $classes -d $tests @testSources
@@ -27,4 +28,6 @@ $webSuites = @('native_video_viewer.cjs','desktop_video_viewer.cjs','viewer_over
 }
 & node --test @webSuites
 if ($LASTEXITCODE -ne 0) { throw 'Viewer mock tests failed.' }
+& python -B (Join-Path $PSScriptRoot 'tests\check_public_test.py')
+if ($LASTEXITCODE -ne 0) { throw 'Package privacy tests failed.' }
 Write-Host 'Tests finished. Synthetic frames only; no real desktop was captured or controlled.'

@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJSValue>
@@ -16,11 +17,75 @@
 #include <QTimer>
 #include <QVariant>
 #include "LocalAccess.hpp"
+#include "WorkbenchTray.hpp"
+#include "RecoveryClock.hpp"
+#include <shellapi.h>
 #include "PeerServices.hpp"
+#include "RemoteSession.hpp"
+#include "StreamPolicy.hpp"
+bool verifyLiveDisplayGroups(QObject* item, const QVariantList& displays);
 #include "backend/identitymanager.h"
 
 #include <algorithm>
 #include <cmath>
+
+// A separate process joins a fresh noninteractive window station before Qt starts.
+// Never empty or write the interactive user's clipboard, even if isolation is unavailable.
+int checkPrivateClipboard() {
+    const auto name = QString("JavaRemote-Clipboard-QA-%1-%2").arg(GetCurrentProcessId()).arg(GetTickCount64()).toStdWString();
+    const auto station = CreateWindowStationW(name.c_str(),0,WINSTA_ALL_ACCESS,nullptr);
+    const bool isolated = station && SetProcessWindowStation(station);
+    if (isolated) {
+        wchar_t actual[256]{};
+        DWORD length = 0;
+        if (!GetUserObjectInformationW(GetProcessWindowStation(),UOI_NAME,actual,sizeof(actual),&length) ||
+            name != actual) return 11;
+        auto desktop = CreateDesktopW(L"Private",nullptr,nullptr,0,GENERIC_ALL,nullptr);
+        if (!desktop || !SetThreadDesktop(desktop)) return 12;
+    }
+    HWND edit = CreateWindowExW(0,L"EDIT",L"",WS_POPUP|ES_MULTILINE|ES_AUTOHSCROLL|ES_AUTOVSCROLL,
+                                0,0,600,400,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if (!edit) return 13;
+    const std::wstring line=L"中文\U0001f680\r\nplain text\t";
+    const auto units = line.size() * 400000;
+    const auto bytes = (units+1)*sizeof(wchar_t);
+    void* memory = GlobalAlloc(GMEM_MOVEABLE,bytes);
+    auto* raw = static_cast<char*>(GlobalLock(memory));
+    if (!raw) return 14;
+    for (DWORD offset=0,count=0;offset<bytes;offset+=count)
+        if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE),raw+offset,DWORD(bytes-offset),&count,nullptr) || !count) return 15;
+    if (!isolated) {
+        // Some Windows sessions disallow creating window stations. Check a private
+        // EDIT control in that case, and report the OS clipboard test as skipped.
+        SendMessageW(edit,EM_SETLIMITTEXT,0x7ffffffe,0);
+        SendMessageW(edit,EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(raw));
+        std::wstring copy(units+1,L' ');
+        const bool exact = GetWindowTextW(edit,copy.data(),int(copy.size()))==int(units)
+                && std::memcmp(copy.data(),raw,bytes)==0;
+        GlobalUnlock(memory);
+        GlobalFree(memory);
+        DestroyWindow(edit);
+        return exact ? 77 : 22;
+    }
+    GlobalUnlock(memory);
+    const auto current = GetClipboardSequenceNumber();
+    if (PeerServices::publishText(edit,current+1,memory)!=PeerServices::WriteResult::Superseded || !memory) return 16;
+    if (PeerServices::publishText(edit,current,memory)!=PeerServices::WriteResult::Committed || memory) return 17;
+    SendMessageW(edit,EM_SETLIMITTEXT,0x7ffffffe,0);
+    SendMessageW(edit,WM_PASTE,0,0);
+    if (GetWindowTextLengthW(edit)!=int(units)) return 18;
+    SendMessageW(edit,EM_SETSEL,0,-1);
+    SendMessageW(edit,WM_COPY,0,0);
+    if (!OpenClipboard(edit)) return 19;
+    auto handle = GetClipboardData(CF_UNICODETEXT);
+    auto* value = static_cast<const wchar_t*>(GlobalLock(handle));
+    if (!value || GlobalSize(handle)<bytes || value[units]!=0) return 20;
+    for (size_t i=0;i<units;i+=line.size()) if (std::memcmp(value+i,line.data(),line.size()*2)) return 21;
+    GlobalUnlock(handle);
+    CloseClipboard();
+    DestroyWindow(edit);
+    return 0;
+}
 
 static bool applyVerificationQuality(QObject* item)
 {
@@ -286,8 +351,51 @@ static bool checkCloseConfirmation(QQuickWindow* window, QObject* item, const QD
     return true;
 }
 
+static bool checkSessionRecovery()
+{
+    RecoveryClock clock;
+    QSignalSpy probes(&clock, &RecoveryClock::probe), expired(&clock, &RecoveryClock::expired);
+    clock.waitForHost(true);
+    if (!clock.active() || clock.verificationDelay()!=500) return false;
+    QTest::qWait(700);
+    if (probes.size()!=1) return false;
+    int token = probes.last().first().toInt();
+    for (int i=0; i<12; ++i) {
+        if (!clock.accepts(token)) return false;
+        clock.defer(token);
+        if (clock.accepts(token) || clock.verificationDelay()>10000) return false;
+        clock.verificationTick();
+        token=probes.last().first().toInt();
+    }
+    // Simulate a lost network callback. It must never claim the next attempt.
+    clock.verificationTick();
+    if (clock.accepts(token) || clock.claim(token) || !clock.active()) return false;
+    clock.networkAvailable();
+    if (clock.verificationDelay()!=150) return false;
+    clock.verificationTick();
+    token=probes.last().first().toInt();
+    clock.cancel();
+    if (clock.claim(token) || clock.active()) return false;
+    clock.waitForHost(true);
+    for (int i=0;i<6;++i) {
+        clock.verificationTick();
+        const int next=probes.last().first().toInt();
+        if (clock.claim(token) || !clock.claim(next) || clock.claim(next)) return false;
+        clock.waitForHost(false);
+    }
+    if (clock.active() || expired.count()!=1) return false;
+    clock.waitForHost(true);
+    clock.verificationTick();
+    clock.verificationExpire();
+    clock.verificationTick();
+    if (clock.active() || expired.count()!=2) return false;
+    qInfo("PASS recovery timer, bounded backoff, wake, stale callbacks, relaunch budget and expiration");
+    return true;
+}
+
 static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDir& directory)
 {
+    if (!checkSessionRecovery()) return false;
     auto* appearance=item->findChild<QObject*>(QStringLiteral("workbenchAppearance"));
     auto* login=item->findChild<QQuickItem*>(QStringLiteral("workbenchLogin"));
     auto* name=item->findChild<QObject*>(QStringLiteral("workbenchUsername"));
@@ -311,6 +419,45 @@ static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDi
     if(login->isVisible()||!password->property("text").toString().isEmpty()||
             !access->property("state").toMap().value("loggedIn").toBool())return false;
     if(!item->property("hasDevice").toBool())return false;
+    auto* local=qobject_cast<LocalAccess*>(access);
+    auto* status=item->findChild<QObject*>("workbenchAvailability");
+    auto* connectButton=item->findChild<QQuickItem*>("workbenchStartControl");
+    if(!local||!status||!connectButton)return false;
+    const auto selected=item->property("selectedId").toString();
+    // Prevent native discovery of the synthetic device, even when marked verified.
+    item->setProperty("discoveredAddresses",QVariantMap{{selected,QDateTime::currentMSecsSinceEpoch()}});
+    local->verificationReadiness(false,true);
+    QTest::qWait(100);
+    if(!connectButton->isEnabled() || connectButton->property("text").toString()!=QStringLiteral("开始控制") ||
+       !item->property("canStart").toBool())return false;
+    window->grabWindow().save(directory.filePath(QStringLiteral("local-unavailable.png")));
+    local->verificationReadiness(true,true,false);
+    QTest::qWait(60);
+    if(connectButton->isEnabled() || !item->property("hostUnavailable").toBool() ||
+       connectButton->property("text").toString()!=QStringLiteral("暂不可控"))return false;
+    local->verificationReadiness(true,false);
+    if(!item->property("checkingPeer").toBool()||connectButton->isEnabled())return false;
+    local->verificationReadiness(true,true);
+    if(!connectButton->isEnabled()||item->property("selectedId").toString()!=selected||
+       connectButton->property("text").toString()!=QStringLiteral("开始控制"))return false;
+    qInfo("PASS outgoing access independent of local hosting, first account sync and authenticated recovery");
+    auto* openFiles=item->findChild<QQuickItem*>("workbenchOpenTransfers");
+    auto* files=item->findChild<QQuickWindow*>("workbenchTransfers");
+    if(!files||!openFiles||!openFiles->isVisible()||!QMetaObject::invokeMethod(openFiles,"clicked"))return false;
+    QTest::qWait(250);
+    auto* picker=files->findChild<QQuickItem*>("transferPickFolder");
+    if(!files->isVisible()||!picker||!picker->isEnabled()||
+       files->property("destination").toString()!=QStringLiteral("100.64.0.23"))return false;
+    if(!files->grabWindow().save(directory.filePath(QStringLiteral("file-transfers.png"))))return false;
+    files->close();
+    qInfo("PASS standalone file transfers target authenticated device without opening a viewer");
+    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+    for (const auto& mode : {QStringLiteral("compact"),QStringLiteral("dark"),QStringLiteral("light")}) {
+        appearance->setProperty("followSystem", mode == QStringLiteral("light"));
+        window->resize(mode == QStringLiteral("compact") ? QSize(720,530) : QSize(1120,690));
+        QTest::qWait(260);
+        if(!window->grabWindow().save(directory.filePath(QStringLiteral("device-")+mode+QStringLiteral(".png"))))return false;
+    }
     auto* remove=item->findChild<QObject*>(QStringLiteral("workbenchRemoveDevice"));
     auto* confirm=item->findChild<QObject*>(QStringLiteral("workbenchConfirmRemoveDevice"));
     if(!remove||!confirm||!QMetaObject::invokeMethod(remove,"clicked"))return false;
@@ -331,6 +478,81 @@ static bool checkApplicationEntry(QQuickWindow* window, QObject* item, const QDi
 
 // Linked only into the verification build. It drives the same workbench entry point as the primary button.
 bool checkWorkbenchWindows(QQuickWindow* main, QObject* item, const QString& directory);
+static bool checkWorkbenchTray(QQuickWindow* window, QObject* item, bool realShell)
+{
+    auto* tray = item->findChild<WorkbenchTray*>("workbenchTray");
+    auto* sheet = item->findChild<QObject*>("workbenchExitConfirm");
+    const auto hwnd = FindWindowW(L"giantsRemote.Workbench.Verify.v1", nullptr);
+    DWORD pid = 0;
+    if (!tray || !sheet || !hwnd || !GetWindowThreadProcessId(hwnd, &pid) || pid != GetCurrentProcessId()) return false;
+    auto hidden = [&] {
+        QTest::qWait(85);
+        return !window->isVisible() && !IsWindowVisible(HWND(window->winId())) &&
+               !QGuiApplication::quitOnLastWindowClosed() && !sheet->property("visible").toBool() &&
+               !window->property("workbenchExitApproved").toBool();
+    };
+    auto visible = [&] {
+        QTest::qWait(140);
+        return window->isVisible() && IsWindowVisible(HWND(window->winId())) &&
+               window->windowState() != Qt::WindowMinimized && !sheet->property("visible").toBool();
+    };
+    auto icon = [&](int event) { SendMessageW(hwnd, WM_APP + 71, 0, MAKELPARAM(event, 1)); };
+    if (!visible()) return false;
+    const auto show = RegisterWindowMessageW(L"giantsRemote.ShowWorkbench.v1");
+    const auto created = RegisterWindowMessageW(L"TaskbarCreated");
+    qInfo() << "Viewer QA: tray starting, native registration" << realShell;
+    if (window->close() || !hidden()) return false;
+    // Closing an independent viewer must not exit a hidden workbench.
+    QWindow extra;
+    extra.show();
+    QTest::qWait(70);
+    if (!extra.close() || !hidden()) return false;
+    auto* access=item->findChild<LocalAccess*>("workbenchAccount");
+    if (!access) return false;
+    const int before=access->verificationPolls;
+    QElapsedTimer timer;
+    timer.start();
+    while (access->verificationPolls == before && timer.elapsed() < 2800) QTest::qWait(50);
+    if (access->verificationPolls == before || !hidden()) return false;
+    qInfo("Viewer QA: status poll continued with all windows hidden");
+    // Target this isolated verification window only. No system sleep or broadcast.
+    QSignalSpy wake(tray, &WorkbenchTray::resumed);
+    if (SendMessageW(hwnd, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0) != TRUE ||
+        (wake.isEmpty() && !wake.wait(500)) || wake.count()!=1 || !hidden()) return false;
+    qInfo("PASS simulated Windows resume notification while minimized to tray");
+    icon(NIN_SELECT);
+    if (!visible()) return false;
+    qInfo("Viewer QA: tray single click passed");
+    window->showMinimized();
+    QTest::qWait(85);
+    // Taskbar Close issues SC_CLOSE even when the window is minimized.
+    SendMessageW(HWND(window->winId()), WM_SYSCOMMAND, SC_CLOSE, 0);
+    if (!hidden() || SendMessageW(hwnd, show, 0, 0) != 1 || !visible()) return false;
+    qInfo("Viewer QA: taskbar close and second launch passed");
+    window->showMaximized();
+    QTest::qWait(120);
+    if (window->close() || !hidden()) return false;
+    icon(WM_CONTEXTMENU);
+    if (!visible() || window->windowState() != Qt::WindowMaximized) return false;
+    if (!realShell) {
+        if (window->close() || !hidden()) return false;
+        SendMessageW(hwnd, created, 0, 0);
+        if (!hidden()) return false;
+        icon(NIN_KEYSELECT);
+        if (!visible() || window->close() || !hidden()) return false;
+        qputenv("JRC_WORKBENCH_VERIFY_NO_SHELL", "1");
+        SendMessageW(hwnd, created, 0, 0);
+        if (!visible()) return false;
+        qunsetenv("JRC_WORKBENCH_VERIFY_NO_SHELL");
+        qInfo("Viewer QA: Explorer restart, keyboard selection and shell failure fallback passed");
+    }
+    if (window->close() || !hidden()) return false;
+    qputenv("JRC_WORKBENCH_VERIFY_TRAY_MENU", "-1");
+    icon(WM_CONTEXTMENU);
+    QTest::qWait(110);
+    return window->property("workbenchExitApproved").toBool() && !window->isVisible();
+}
+
 void startWorkbenchProbe(QObject* root)
 {
     const QString requested = qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR");
@@ -350,6 +572,7 @@ void startWorkbenchProbe(QObject* root)
         return;
     }
 
+    qInfo()<<"Viewer QA: DPR"<<window->devicePixelRatio();
     if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLIPBOARD")) {
         QSaveFile certificate(directory.filePath(QStringLiteral("client.crt")));
         const auto pem=IdentityManager::get()->getCertificate();
@@ -363,9 +586,58 @@ void startWorkbenchProbe(QObject* root)
             QFile mode(directory.filePath(QStringLiteral("malformed")));if(!mode.open(QIODevice::WriteOnly)){QCoreApplication::exit(1);return;}mode.close();
             passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("server.crt")),port,false);
             passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("client.crt")),port,false);
-            qInfo(passed?"PASS real pinned/mutually authenticated HTTPS clipboard client: 13.6 MB Unicode/emoji/newline text reconstructed without truncation; malformed transfer rejected; OS clipboard untouched":"HTTPS clipboard verification failed");
+            qInfo(passed?"PASS real pinned/mutually authenticated HTTPS clipboard client: 13.6 MB Unicode/emoji/newline text reconstructed without truncation; malformed transfer rejected; interactive clipboard untouched":"HTTPS clipboard verification failed");
             QCoreApplication::exit(passed?0:1);
         });wait->start();return;
+    }
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK")) {
+        auto* session = item->findChild<RemoteSession*>("workbenchRemoteSession");
+        auto* services = item->findChild<PeerServices*>();
+        auto* watch = item->findChild<QObject*>("workbenchStartWatching");
+        auto* automatic = item->findChild<QObject*>("workbenchAutoRate");
+        if (!session || !services || !watch || !automatic || !automatic->setProperty("checked",true) ||
+            !applyVerificationQuality(item) || !QMetaObject::invokeMethod(watch,"clicked")) {
+            qCritical("Fixture could not start watch mode");
+            QTimer::singleShot(0, []{ QCoreApplication::exit(1); }); return;
+        }
+        auto* timer = new QTimer(window);
+        timer->setInterval(500);
+        QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},
+                                           baseline=quint64(0),passed=false,stopping=false]() mutable {
+            elapsed += 500;
+            if (stopping) {
+                if (!session->running()) QCoreApplication::exit(passed?0:1);
+                return;
+            }
+            if (session->connected() && session->frames()->available() && !session->controlMode()) {
+                if (!clock.isValid()) { baseline = session->frames()->receivedFrames(); clock.start(); }
+                media += 500;
+                const int rate = services->encoderKbps();
+                if (rate>0) {
+                    if (!initial) minimum = initial = rate;
+                    minimum = std::min(minimum, rate);
+                }
+                if (media%5000==0) qInfo()<<"Loopback media"<<media<<session->frames()->referenceSize()
+                    <<"fps"<<(session->frames()->receivedFrames()-baseline)*1000.0/qMax<qint64>(1,clock.elapsed())<<"kbps"<<rate
+                    <<"adaptive"<<session->metrics().value("adaptive").toBool()<<"displays"<<services->displays().size();
+                if (media>=qBound(30000,qEnvironmentVariableIntValue("JRC_WORKBENCH_SOAK_MS"),600000)) {
+                    timer->stop();
+                    const bool dual = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DUAL");
+                    const QSize expected = dual ? StreamPolicy::raster(QJsonArray::fromVariantList(services->displays()),QSize(2560,1440))
+                                                : QSize(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WIDE") ? 5120 : 2560,1440);
+                    const bool groups = !dual || verifyLiveDisplayGroups(item,services->displays());
+                    timer->start();
+                    passed = groups && session->frames()->referenceSize()==expected && session->frames()->receivedFrames()>baseline &&
+                        !services->displays().isEmpty() && initial>minimum && rate>minimum && session->metrics().value("adaptive").toBool();
+                    qInfo()<<"Loopback encoder targets"<<initial<<minimum<<rate<<"PASS"<<passed;
+                    stopping=true; session->stop();
+                }
+            } else if (elapsed%5000==0) qInfo()<<"Loopback waiting"<<item->property("notice");
+            if (!stopping && elapsed-media>50000) {
+                qCritical("Loopback stream unavailable"); stopping=true; session->stop();
+            }
+        });
+        timer->start();return;
     }
     if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS")) {
         QTimer::singleShot(600, window, [window,item,directory] {
@@ -383,10 +655,14 @@ void startWorkbenchProbe(QObject* root)
             auto* password=item->findChild<QObject*>(QStringLiteral("workbenchPassword"));
             auto* submit=item->findChild<QObject*>(QStringLiteral("workbenchLoginSubmit"));
             bool passed=access&&name&&password&&submit&&waitFor([&]{return !access->busy()&&access->verificationProcessId()>0;});
+            passed = passed && access->verificationStarts == 2 && !access->state().contains("helperUnavailable");
+            if (passed) qInfo("PASS helper FailedToStart retried exactly once and recovered");
             if(passed){
+                QElapsedTimer login; login.start();
                 name->setProperty("text",QStringLiteral("fixture-peer-account"));
                 password->setProperty("text",QStringLiteral("synthetic-long-password"));
                 passed=QMetaObject::invokeMethod(submit,"clicked")&&waitFor([&]{return !access->busy()&&access->state().value("loggedIn").toBool();});
+                qInfo()<<"Viewer QA: helper restored account in ms"<<login.elapsed()<<passed<<"starting"<<access->state().value("starting");
             }
             if(passed){
                 auto* sheet=item->findChild<QObject*>(QStringLiteral("workbenchLocalAccess"));
@@ -395,8 +671,17 @@ void startWorkbenchProbe(QObject* root)
                 const auto size=QSizeF(sheet->property("width").toDouble(),sheet->property("height").toDouble());
                 QSignalSpy busyChanges(access,&LocalAccess::busyChanged);
                 QSignalSpy stateChanges(access,&LocalAccess::stateChanged);
-                const auto origin=QPoint(sheet->property("x").toInt(),sheet->property("y").toInt());
-                const auto rectangle=QRect(origin,size.toSize()).adjusted(12,12,-12,-12);
+                QSignalSpy visibility(sheet,SIGNAL(visibleChanged()));
+                QSignalSpy heightChanges(sheet,SIGNAL(heightChanged()));
+                // The cache snapshot precedes the first network check. Labels change
+                // when it finishes, but the open panel must not move or disappear.
+                passed=passed&&waitFor([&]{return !access->state().value("starting").toBool();});
+                QTest::qWait(220);
+                passed=passed&&visibility.isEmpty()&&heightChanges.isEmpty();
+                qInfo()<<"Viewer QA: account panel stable when readiness arrived"<<passed;
+                const auto origin=QPointF(sheet->property("x").toDouble(),sheet->property("y").toDouble());
+                const auto dpr=window->devicePixelRatio();
+                const auto rectangle=QRectF(origin*dpr,size*dpr).toAlignedRect().adjusted(12,12,-12,-12);
                 const auto baseline=window->grabWindow().copy(rectangle).convertToFormat(QImage::Format_RGB32);
                 // Real Java pipe: polling must not disable controls, resize or flash the open popup.
                 for(int i=0;passed&&i<60;i++){
@@ -409,7 +694,9 @@ void startWorkbenchProbe(QObject* root)
                         if(frame.pixel(x,y)!=baseline.pixel(x,y))++changedPixels;
                     passed=passed&&frame.size()==baseline.size()&&changedPixels<frame.width()*frame.height()/10;
                 }
-                passed=passed&&busyChanges.isEmpty()&&stateChanges.size()<4;
+                qInfo()<<"Viewer QA: helper status changes"<<stateChanges.size()<<"busy"<<busyChanges.size()
+                       <<"visibility"<<visibility.size()<<"height"<<heightChanges.size()<<"stable pixels"<<passed;
+                passed=passed&&busyChanges.isEmpty()&&stateChanges.size()<4&&visibility.isEmpty()&&heightChanges.isEmpty();
                 if(passed){
                     passed=access->request({{"command",QStringLiteral("status")}})&&!access->busy()
                             &&access->request({{"command",QStringLiteral("privacy-off")}})&&access->busy()
@@ -428,6 +715,16 @@ void startWorkbenchProbe(QObject* root)
             }
             qInfo(passed?"PASS real packaged helper login, forced-helper-exit recovery and DPAPI automatic login; engine deliberately absent, no backend started":"Real packaged helper verification failed");
             QCoreApplication::exit(passed?0:1);
+        });
+        return;
+    }
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_TRAY") ||
+        qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_NATIVE_TRAY")) {
+        QTimer::singleShot(900, window, [window, item] {
+            const bool passed = checkWorkbenchTray(window, item, qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_NATIVE_TRAY"));
+            if (passed) qInfo("Viewer QA: tray startup, background, restore and explicit exit passed");
+            else qCritical("Tray verification failed");
+            QCoreApplication::exit(passed ? 0 : 1);
         });
         return;
     }

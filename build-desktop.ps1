@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Build a portable JavaRemote app-image using a Windows JDK 17.
+    Build a portable giantsRemote app-image using a Windows JDK 17.
 .EXAMPLE
     .\build-desktop.ps1 -Zip
 .EXAMPLE
-    .\build-desktop.ps1 -OutputDirectory .\dist\desktop-next -Zip
+    .\build-desktop.ps1 -OutputDirectory .\build\desktop-next -Zip
 .DESCRIPTION
-    The default output is dist\JavaRemote\JavaRemote.exe with its app and runtime
+    The default output is build\desktop-image\giantsRemote\giantsRemote.exe with its app and runtime
     directories. Keep the whole folder. Existing outputs are never replaced.
     The script does not install or launch the app, or build the network helper.
     Supply already built Windows x64 native senders with -NativeVideoSender (synthetic diagnostic)
@@ -18,7 +18,7 @@ param(
     [string]$NativeVideoSender,
     [string]$DesktopVideoSender,
     [string]$NativeVideoDependencies,
-    [string]$MsvcRedist = 'D:\DevTools\VS2022BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT',
+    [string]$MsvcRedist = $env:JRC_MSVC_REDIST,
     [switch]$Zip
 )
 
@@ -72,6 +72,11 @@ function Assert-X64Image([string]$path) {
 
 $root = $PSScriptRoot
 if ($NativeVideoSender -or $DesktopVideoSender) {
+    if (-not $MsvcRedist -and $env:VCToolsRedistDir) {
+        $MsvcRedist = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir 'x64\Microsoft.VC14*.CRT') -Directory |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $MsvcRedist) { throw 'Set JRC_MSVC_REDIST or provide -MsvcRedist for native video.' }
     if (-not $NativeVideoDependencies) { $NativeVideoDependencies = Join-Path $root 'tools\vcpkg-2026.10.16\installed\x64-windows' }
     $nativeVideoFiles = [ordered]@{}
     if ($NativeVideoSender) { $nativeVideoFiles['rtc-synthetic.exe'] = (Resolve-Path -LiteralPath $NativeVideoSender).ProviderPath }
@@ -85,7 +90,7 @@ if ($NativeVideoSender -or $DesktopVideoSender) {
     if ($DesktopVideoSender) { $nativeVideoFiles['msvcp140_atomic_wait.dll'] = Join-Path $MsvcRedist 'msvcp140_atomic_wait.dll' }
     foreach ($file in $nativeVideoFiles.Values) { Assert-X64Image $file }
 }
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'build\desktop-image' }
 $jnaName = 'jna-5.17.0.jar'
 $jna = Join-Path $root ('lib\' + $jnaName)
 if (-not (Test-Path -LiteralPath $jna -PathType Leaf)) { throw ('Missing dependency: lib\' + $jnaName) }
@@ -97,8 +102,8 @@ $provider = $null
 $drive = $null
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory, [ref]$provider, [ref]$drive)
 if ($provider.Name -ne 'FileSystem') { throw 'OutputDirectory must be a filesystem path.' }
-$appPath = Join-Path $destination 'JavaRemote'
-$zipPath = Join-Path $destination 'JavaRemote.zip'
+$appPath = Join-Path $destination 'giantsRemote'
+$zipPath = Join-Path $destination 'giantsRemote.zip'
 if ((Test-Path -LiteralPath $appPath) -or ($Zip -and (Test-Path -LiteralPath $zipPath))) {
     throw 'Desktop output already exists. Keep it and use -OutputDirectory to select a new destination.'
 }
@@ -134,13 +139,13 @@ try {
     # runtime generation would remove it, so link a runtime explicitly and pass it in.
     Invoke-JdkTool $jlink @('--module-path', $jmods, '--add-modules', 'java.desktop,java.logging,jdk.httpserver,jdk.charsets',
         '--strip-debug', '--no-header-files', '--no-man-pages', '--compress=2', '--output', $runtime)
-    Invoke-JdkTool $jpackage @('--type', 'app-image', '--name', 'JavaRemote', '--dest', $packageOut,
+    Invoke-JdkTool $jpackage @('--type', 'app-image', '--name', 'giantsRemote', '--dest', $packageOut,
         '--input', $inputDir, '--main-jar', $mainJarName, '--main-class', 'localremote.DesktopLauncher',
         '--runtime-image', $runtime, '--java-options', '-Dfile.encoding=UTF-8',
         '--icon', (Join-Path $root 'packaging\assets\JavaRemote.ico'))
 
-    $image = Join-Path $packageOut 'JavaRemote'
-    foreach ($required in @('JavaRemote.exe', 'runtime\bin\java.exe', 'runtime\bin\javaw.exe', "app\$mainJarName", "app\$jnaName")) {
+    $image = Join-Path $packageOut 'giantsRemote'
+    foreach ($required in @('giantsRemote.exe', 'runtime\bin\java.exe', 'runtime\bin\javaw.exe', "app\$mainJarName", "app\$jnaName")) {
         if (-not (Test-Path -LiteralPath (Join-Path $image $required) -PathType Leaf)) {
             throw ('Incomplete app-image: missing ' + $required)
         }
@@ -164,19 +169,38 @@ try {
 
     if ($Zip) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $stagedZip = Join-Path $stage 'JavaRemote.zip'
+        $stagedZip = Join-Path $stage 'giantsRemote.zip'
         [IO.Compression.ZipFile]::CreateFromDirectory($image, $stagedZip, [IO.Compression.CompressionLevel]::Optimal, $true)
     }
 
     # Unlike Move-Item, these exact-path moves cannot merge into an existing directory
     # or overwrite a concurrent build's output if one appeared after the preflight.
-    [IO.Directory]::Move($image, $appPath)
+    # Windows may briefly retain a handle to the newly packaged launcher.
+    # Keep the original atomic rename and never replace another build's output.
+    if ((Resolve-Path -LiteralPath $image).ProviderPath -ne (Join-Path $stage 'package\giantsRemote') -or
+        [IO.Path]::GetFullPath($appPath) -ne (Join-Path $destination 'giantsRemote')) {
+        throw 'Unexpected app-image staging path.'
+    }
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.Directory]::Move($image, $appPath)
+            break
+        } catch [UnauthorizedAccessException], [IO.IOException] {
+            if ($attempt -ge 12 -or (Test-Path -LiteralPath $appPath)) { throw }
+            Start-Sleep -Milliseconds 300
+        }
+    }
     if ($Zip) { [IO.File]::Move($stagedZip, $zipPath) }
-    Write-Host ('App image: ' + (Join-Path $appPath 'JavaRemote.exe'))
+    Write-Host ('App image: ' + (Join-Path $appPath 'giantsRemote.exe'))
     if ($Zip) { Write-Host ('ZIP: ' + $zipPath) }
 } finally {
     try {
-        [IO.Directory]::Delete($stage, $true)
+        $resolvedStage = (Resolve-Path -LiteralPath $stage).ProviderPath
+        if ((Split-Path $resolvedStage -Parent) -ne (Resolve-Path -LiteralPath $destination).ProviderPath.TrimEnd('\') -or
+            (Split-Path $resolvedStage -Leaf) -notmatch '^\.java-remote-build-[a-f0-9]{32}$') {
+            throw 'Unexpected temporary directory.'
+        }
+        [IO.Directory]::Delete($resolvedStage, $true)
     } catch {
         Write-Warning ('Could not clean temporary build directory: ' + $stage)
     }

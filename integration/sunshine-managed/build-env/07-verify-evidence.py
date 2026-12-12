@@ -1,6 +1,9 @@
 """Read-only evidence for the archived r2 and the current staged Sunshine candidate."""
 import hashlib, json, subprocess, sys
+import os
 from pathlib import Path
+
+DEV = Path(os.environ.get("JRC_TOOLS_DIR") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "giantsRemote-build")
 
 ROOT = Path(__file__).resolve().parents[3]
 R2_STAGE = ROOT / 'tools' / 'sunshine-jrc-stage'
@@ -11,7 +14,7 @@ P1 = ROOT / 'integration/sunshine-managed/patches/0001-jrc-managed-mode.patch'
 P2 = ROOT / 'integration/sunshine-managed/patches/0002-build-skip-wix-without-dotnet-sdk.patch'
 P3 = ROOT / 'integration/sunshine-managed/patches/0003-fail-closed-launch.patch'
 P4 = ROOT / 'integration/sunshine-managed/patches/0004-require-effective-managed-mode.patch'
-INSTANCES = Path(r'D:\DevTools\sunshine-instances')
+INSTANCES = (DEV / 'sunshine-instances')
 R2_EXE = '56176e0738e667584bbe6ab42b8a05ff1c84759148076fb919716e05b13234da'
 CURRENT_EXE = 'cea4c70506571d9ee17c8f9384129fcb71cec6853fcf73ba58653c7ec82de2f6'
 MANAGED_SHA = 'c555bfb4e2bc5379dcfbcde45890777dba7127e70556135ce7fe1abba8e048b9'
@@ -42,11 +45,11 @@ check('A「工作台」方向' in readme, 'workbench prototype is documented')
 
 # 2. toolchain present at the recorded user-level locations, nothing on the system PATH
 tools = json.loads((ROOT / 'integration/sunshine-managed/build-env/tools-manifest.json').read_text(encoding='utf-8-sig'))
-check(Path(r'D:\DevTools\msys64\ucrt64\bin\gcc.exe').is_file(), 'MSYS2 UCRT64 gcc installed at D:\\DevTools\\msys64')
-check(Path(r'D:\DevTools\msys64\ucrt64\qt6-static\lib\cmake\Qt6\Qt6Config.cmake').is_file(), 'static Qt present')
-check(Path(r'D:\DevTools\node-v24.24.0-win-x64\node.exe').is_file() and tools['node']['version'] == 'v24.24.0', 'native Node v24.24.0 present')
-check(sha(Path(r'D:\DevTools\_downloads\msys2-base-x86_64-20261120.tar.xz')) == tools['msys2']['sha256'], 'MSYS2 archive still matches the official SHA-256')
-check(sha(Path(r'D:\DevTools\_downloads\node-v24.24.0-win-x64.zip')) == tools['node']['sha256'], 'Node archive still matches the official SHA-256')
+check((DEV / 'msys64/ucrt64/bin/gcc.exe').is_file(), 'MSYS2 UCRT64 gcc installed')
+check((DEV / 'msys64/ucrt64/qt6-static/lib/cmake/Qt6/Qt6Config.cmake').is_file(), 'static Qt present')
+check((DEV / 'node-v24.24.0-win-x64/node.exe').is_file() and tools['node']['version'] == 'v24.24.0', 'native Node v24.24.0 present')
+check(sha((DEV / '_downloads/msys2-base-x86_64-20261120.tar.xz')) == tools['msys2']['sha256'], 'MSYS2 archive still matches the official SHA-256')
+check(sha((DEV / '_downloads/node-v24.24.0-win-x64.zip')) == tools['node']['sha256'], 'Node archive still matches the official SHA-256')
 check(tools['systemPathModified'] is False, 'no system PATH change recorded')
 
 # 3. source identity: pinned commit, exactly the reviewed patches, submodules at audited commits

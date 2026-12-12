@@ -4,45 +4,50 @@ from argparse import ArgumentParser
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
-import stat
+import io
+import runpy
+import subprocess
+import tarfile
 import zipfile
 
-from prepare import DEPENDENCIES, HERE, PIN, PROJECT, ROOT, git, prepare
+from prepare import DEPENDENCIES, HERE, PIN, ROOT, prepare
 
 
 GENERATED = {
-    'Limelight/JavaRemoteDeviceButton.inc': HERE / 'JavaRemoteDeviceButton.inc',
-    'Limelight/Network/JavaRemoteDiscovery.inc': HERE / 'JavaRemoteDiscovery.inc',
-    'Limelight/ViewControllers/JavaRemoteWorkbenchHosts.inc': HERE / 'JavaRemoteWorkbenchHosts.inc',
-    'Limelight/ViewControllers/JavaRemoteStreamControls.inc': HERE / 'JavaRemoteStreamControls.inc',
-    f'{PROJECT}/xcshareddata/xcschemes/JavaRemote iPad.xcscheme': None,
     '.github/workflows/build-ipad-preview.yml': HERE / 'build-ipad-preview.yml',
     'README-JavaRemote-iPad.md': HERE / 'README.md',
-    'build-ios.sh': HERE / 'build-ios.sh',
 }
 
 
-def add_checkout(archive, checkout, prefix):
-    for record in git(checkout, 'ls-files', '--stage', '-z').split('\0'):
-        if not record:
-            continue
-        attributes, path = record.split('\t', 1)
-        mode, _, stage = attributes.split()
-        if stage != '0':
-            raise ValueError(f'Unmerged path: {path}')
-        if mode == '160000' or not prefix and path.startswith('.github/'):
-            continue
-        relative = PurePosixPath(path)
-        if relative.is_absolute() or '..' in relative.parts or '.git' in relative.parts:
-            raise ValueError(f'Unexpected path: {path}')
-        name = f'{prefix}/{path}' if prefix else path
-        if mode == '120000':
-            link = zipfile.ZipInfo(name)
-            link.create_system = 3
-            link.external_attr = (stat.S_IFLNK | 0o777) << 16
-            archive.writestr(link, git(checkout, 'show', f'HEAD:{path}'))
-        else:
-            archive.write(checkout / path, name)
+def add_checkout(archive, checkout, prefix, pin, overlays):
+    # Untracked, staged and even modified tracked upstream files stay local.
+    # prepare() separately generates all first-party overlays from the same pins.
+    data = subprocess.check_output(['git', '-C', str(checkout), 'archive', '--format=tar', pin])
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as source:
+        for item in source:
+            if item.isdir() or (not prefix and item.name.startswith(('.github/', 'Screenshots/'))):
+                continue
+            path = PurePosixPath(item.name)
+            if not item.isfile() or path.is_absolute() or '..' in path.parts or '.git' in path.parts:
+                raise ValueError('Unexpected entry in locked source')
+            name = f'{prefix}/{item.name}' if prefix else item.name
+            if name in overlays:
+                continue
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (0o100755 if item.mode & 0o111 else 0o100644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, source.extractfile(item).read())
+
+
+def add_generated(archive, path, name):
+    if path.is_symlink() or path.resolve() != path or not path.is_file():
+        raise ValueError('Missing or redirected overlay')
+    info = zipfile.ZipInfo(name)
+    info.create_system = 3
+    info.external_attr = (0o100755 if name.endswith('.sh') else 0o100644) << 16
+    info.compress_type = zipfile.ZIP_DEFLATED
+    archive.writestr(info, path.read_bytes())
 
 
 def main():
@@ -51,18 +56,28 @@ def main():
     parser.add_argument('--source', type=Path, default=ROOT / 'tools' / 'moonlight-ipad-build-src')
     args = parser.parse_args()
     source = args.source.resolve()
-    prepare(source)
+    generated = prepare(source)
     target = args.output.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(target, mode='x', compression=zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
-        add_checkout(archive, source, '')
-        for path in DEPENDENCIES:
-            add_checkout(archive, source / path, path)
+    review = runpy.run_path(str(ROOT / 'packaging/check_public.py'))['Review']()
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, mode='w', compression=zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
+        overlays = generated | set(GENERATED)
+        add_checkout(archive, source, '', PIN, overlays)
+        for path, pin in DEPENDENCIES.items():
+            add_checkout(archive, source / path, path, pin, overlays)
+        for name in sorted(generated):
+            add_generated(archive, source / name, name)
         for name, local in GENERATED.items():
-            archive.write(local or (source / name), name)
+            add_generated(archive, local, name)
         archive.writestr('javaremote-ipad-sources.json', json.dumps({
             'moonlightIos': PIN, 'submodules': DEPENDENCIES,
         }, indent=2) + '\n')
+    review.archive(payload, source=True)
+    if review.problems:
+        raise ValueError('Source archive blocked by privacy review ' + repr(review.problems[:5]))
+    with target.open('xb') as handle:
+        handle.write(payload.getbuffer())
 
     with target.open('rb') as handle:
         print(f'{hashlib.file_digest(handle, "sha256").hexdigest()}  {target}')

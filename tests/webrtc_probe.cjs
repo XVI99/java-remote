@@ -189,7 +189,7 @@ function assertNoRawDiagnostics(client) {
   assert.equal(blocked.peers[0].closed,true);
   await publisher.poll();
 
-  const numeric = '100.101.102.103', owned = 'windows-bound.local', opaque = 'unresolved-other.local';
+  const numeric = '100.64.9.1', owned = 'windows-bound.local', opaque = 'unresolved-other.local';
   const otherHost = candidate(2,opaque);
   const tcpHost = candidate(3,'192.168.10.4','host','tcp',9)+' tcptype active';
   const windowsAnswer = sdp('sendonly','host',owned)+candidateLine(otherHost)+candidateLine(tcpHost)+endMarker;

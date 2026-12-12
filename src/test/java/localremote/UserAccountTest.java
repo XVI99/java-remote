@@ -6,6 +6,9 @@ import java.util.Arrays;
 
 public final class UserAccountTest {
     public static void main(String[] args)throws Exception{
+        String pasted=UserAccount.normalize("\u00a0\u2007 Ｔｅｓｔ-用户\u202f ");
+        check(pasted.equals("test-用户") && pasted.equals(UserAccount.normalize(pasted)),
+                "compatibility spaces normalize before trimming, including after restart");
         char[] password="synthetic-passphrase-中文".toCharArray();
         try(var first=UserAccount.fromPassword("  Ｔｅｓｔ-用户  ",password);
             var second=UserAccount.fromPassword("test-用户",password);

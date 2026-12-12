@@ -4,12 +4,15 @@ The manifest records the pinned source/patch identity and the SHA-256 of every r
 The Java launcher separately pins reviewed inventories. This script never executes sunshine.exe.
 """
 import argparse, datetime, hashlib, json, re, subprocess, sys
+import os
 from pathlib import Path
+
+DEV = Path(os.environ.get("JRC_TOOLS_DIR") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "giantsRemote-build")
 
 ROOT = Path(__file__).resolve().parents[3]          # java-remote
 STAGE = ROOT / 'tools' / 'sunshine-jrc-stage-managed-privacy'
-OBJDUMP = Path(r'D:\DevTools\msys64\ucrt64\bin\objdump.exe')
-TOOLCHAIN_BIN = Path(r'D:\DevTools\msys64\ucrt64\bin')
+OBJDUMP = (DEV / 'msys64/ucrt64/bin/objdump.exe')
+TOOLCHAIN_BIN = (DEV / 'msys64/ucrt64/bin')
 SOURCE_COMMIT = '3ced505895a5ed9304e46915d419c51670dc403a'
 PATCH_ID = 'jrc-managed-v1'
 PATCH_SHA = 'c555bfb4e2bc5379dcfbcde45890777dba7127e70556135ce7fe1abba8e048b9'
@@ -77,7 +80,16 @@ def main() -> int:
     profiles.add_argument('--desktop-services', action='store_true')
     profiles.add_argument('--account-peers', action='store_true')
     profiles.add_argument('--window-services', action='store_true')
+    profiles.add_argument('--live-rate', action='store_true')
+    profiles.add_argument('--session-access', action='store_true')
+    profiles.add_argument('--viewport', action='store_true')
     args = parser.parse_args()
+    if args.viewport:
+        args.session_access = True
+    if args.session_access:
+        args.live_rate = True
+    if args.live_rate:
+        args.window_services = True
     if args.account_peers or args.window_services:
         args.desktop_services=True
     stage = STAGE.with_name('sunshine-jrc-stage-owned-vdd') if args.owned_virtual_display else STAGE
@@ -99,6 +111,12 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-account-peers')
     if args.window_services:
         stage = STAGE.with_name('sunshine-jrc-stage-window-services')
+    if args.live_rate:
+        stage = STAGE.with_name('sunshine-jrc-stage-live-rate')
+    if args.session_access:
+        stage = STAGE.with_name('sunshine-jrc-stage-session-access')
+    if args.viewport:
+        stage = STAGE.with_name('sunshine-jrc-stage-viewport')
     paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
@@ -215,6 +233,21 @@ def main() -> int:
     if args.desktop_services:
         assert b'/jrc/desktop' in image and b'/jrc/clipboard' in image, 'paired desktop routes missing'
         manifest['runtimePatches'].append({'id': DESKTOP_SERVICES_ID, 'sha256': DESKTOP_SERVICES_SHA})
+    if args.live_rate:
+        patch = Path(__file__).resolve().parents[1] / 'patches/0017-live-rate.patch'
+        assert b'encoderKbps' in image and sha256(patch) == "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"
+        manifest['runtimePatches'].append({'id': 'jrc-live-rate-v1', 'sha256': sha256(patch)})
+    if args.session_access:
+        patch = Path(__file__).resolve().parents[1] / 'patches/0018-session-access.patch'
+        assert all(key in image for key in (b'sessionAccess', b'textScope', b'clipboardRevision'))
+        assert sha256(patch) == "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"
+        manifest['runtimePatches'].append({'id': 'jrc-session-access-v1', 'sha256': sha256(patch)})
+    if args.viewport:
+        patch = Path(__file__).resolve().parents[1] / 'patches/0019-single-display-stream.patch'
+        assert 'assets/web/sunshine-esm-stats.json' not in names, "private bundler report must not ship"
+        assert b'jrcScreen' in image and b'screenKey' in image
+        assert sha256(patch) == "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"
+        manifest['runtimePatches'].append({'id': 'jrc-single-display-stream-v1', 'sha256': sha256(patch)})
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(json.dumps({k: manifest[k] for k in ('schema', 'sourceCommit', 'managedPatchId', 'managedPatchSha256', 'sunshineExeSha256', 'fileCount', 'totalBytes')}, indent=2))
     print('imports:', ', '.join(exe_imports))

@@ -1,0 +1,252 @@
+--- /dev/null
++++ b/src/jrc_adaptive_rate.hpp
+@@ -0,0 +1,25 @@
++#pragma once
++#include <atomic>
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++
++namespace stream { struct session_t; }
++
++namespace jrc {
++  // A target is scoped to one authenticated control stream and may only reduce its original budget.
++  struct adaptive_rate {
++    std::atomic<int> requested {0};
++    std::atomic<int> applied {0};
++    std::chrono::steady_clock::time_point next_control {}; // control thread only
++
++    bool request(unsigned permille, int ceiling, std::chrono::steady_clock::time_point now) {
++      if (ceiling < 1 || ceiling > 1000000 || permille < 200 || permille > 1000 || now < next_control) return false;
++      const int rate = std::clamp(int(int64_t(ceiling) * permille / 1000), std::min(ceiling, 1000), ceiling);
++      requested.store(rate, std::memory_order_relaxed);
++      next_control = now + std::chrono::seconds(3);
++      return true;
++    }
++  };
++  adaptive_rate &session_rate(stream::session_t &session);
++}
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -31,6 +31,7 @@
+ #include "process.h"
+ #include "stream.h"
+ #include "jrc_capture_lease.hpp"
++#include "jrc_adaptive_rate.hpp"
+ #include "jrc_canvas_pick.hpp"
+ #include "jrc_display_target.hpp"
+ #include "jrc_privacy_intent.hpp"
+@@ -507,6 +508,7 @@
+    * @brief Runtime state for one audio/video streaming session.
+    */
+   struct session_t {
++    jrc::adaptive_rate adaptive;
+     config_t config;  ///< Stream or encoder configuration captured for the worker.
+ 
+     safe::mail_t mail;  ///< Mailbox used to distribute packets and lifecycle events.
+@@ -1347,6 +1349,17 @@
+ #endif
+       }
+ 
++      if (type == 0x4a73) {
++        if (config::sunshine.jrc_managed_mode && !session->client_cert.empty() &&
++            session->config.controlProtocolType == 13 && next_payload.size() == 2 &&
++            (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) &&
++            session::state(*session) == session::state_e::RUNNING) {
++          const unsigned ratio = (uint8_t(next_payload[0]) << 8) | uint8_t(next_payload[1]);
++          session->adaptive.request(ratio, session->config.monitor.bitrate, std::chrono::steady_clock::now());
++        }
++        return;
++      }
++
+       if (type == jrc::privacy_control_type) {
+         if (config::sunshine.jrc_managed_mode && next_payload.size() == 1 &&
+             (next_payload.front() == 0 || next_payload.front() == 1)) {
+@@ -2563,3 +2576,7 @@
+     }
+   }  // namespace session
+ }  // namespace stream
++
++jrc::adaptive_rate &jrc::session_rate(stream::session_t &session) {
++  return session.adaptive;
++}
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -32,6 +32,7 @@
+ #include "globals.h"
+ #include "input.h"
+ #include "jrc_capture_lease.hpp"
++#include "jrc_adaptive_rate.hpp"
+ #include "jrc_display_target.hpp"
+ #include "logging.h"
+ #include "nvenc/nvenc_encoder.h"
+@@ -2090,7 +2091,11 @@
+     }
+ 
+     while (ret >= 0) {
+-      auto packet = std::make_unique<packet_raw_avcodec>();
++      struct queued_packet: packet_raw_avcodec {
++        std::vector<std::pair<std::string, std::string>> storage;
++        std::vector<packet_raw_t::replace_t> rules;
++      };
++      auto packet = std::make_unique<queued_packet>();
+       auto av_packet = packet.get()->av_packet;
+ 
+       ret = avcodec_receive_packet(ctx.get(), av_packet);
+@@ -2135,7 +2140,11 @@
+ 
+       packet->frame_timestamp = match_frame_timestamp(session.frame_timestamps, av_packet->pts);
+ 
+-      packet->replacements = &session.replacements;
++      if (packet->is_idr() && !session.replacements.empty()) {
++        for (const auto &rule : session.replacements) packet->storage.emplace_back(rule.old, rule._new);
++        for (auto &pair : packet->storage) packet->rules.emplace_back(pair.first, pair.second);
++        packet->replacements = &packet->rules;
++      }
+       packet->channel_data = channel_data;
+       packets->raise(std::move(packet));
+     }
+@@ -2708,6 +2717,32 @@
+    * @param encoder Selected encoder.
+    * @param channel_data Stream session carried with each encoded packet.
+    */
++  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &, const encoder_t &, const config_t &);
++
++  // Prepare a replacement on the encode thread with a real frame. If the GPU refuses a
++  // second encoder, keep the old one and its rate; don't tear down a working session.
++  bool retune(stream::session_t *channel, platf::display_t &display, const encoder_t &encoder,
++              config_t &config, platf::img_t &image, std::unique_ptr<encode_session_t> &session) {
++    if (!channel) return false;
++    const int requested = jrc::session_rate(*channel).requested.exchange(0, std::memory_order_relaxed);
++    if (!requested || requested == config.bitrate) return false;
++    auto next = config;
++    next.bitrate = requested;
++    auto device = make_encode_device(display, encoder, next);
++    if (!device) return false;
++    auto candidate = make_encode_session(&display, encoder, next, image.width, image.height, std::move(device));
++    if (!candidate || candidate->convert(image)) return false;
++    candidate->request_idr_frame();
++    config.bitrate = requested;
++    session.swap(candidate);
++    BOOST_LOG(info) << "JavaRemote live encoder target (Kbps): " << requested;
++    if (encoder.flags & ASYNC_TEARDOWN) {
++      std::jthread teardown {[retired = std::move(candidate)]() mutable { retired.reset(); }};
++      teardown.detach();
++    }
++    return true;
++  }
++
+   void encode_run(
+     int &frame_nr,  // Store progress of the frame number
+     safe::mail_t mail,
+@@ -2847,7 +2882,7 @@
+       }
+       if (img) {
+         frame_timestamp = img->frame_timestamp;
+-        if (session->convert(*img)) {
++        if (!retune(channel_data, *disp, encoder, config, *img, session) && session->convert(*img)) {
+           BOOST_LOG(error) << "Could not convert image"sv;
+           return;
+         }
+@@ -2876,6 +2911,7 @@
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+         return;
+       }
++      if (channel_data) jrc::session_rate(*channel_data).applied.store(config.bitrate, std::memory_order_relaxed);
+       if (cadence_start) {
+         if (img) ++new_samples;
+         else ++repeat_frames;
+@@ -3150,7 +3186,8 @@
+             ctx->idr_events->pop();
+           }
+ 
+-          if (frame_captured && pos->session->convert(*captured_image)) {
++          if (frame_captured && !retune(ctx->channel_data, *disp, encoder, ctx->config, *captured_image, pos->session) &&
++              pos->session->convert(*captured_image)) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+             ctx->shutdown_event->raise(true);
+ 
+@@ -3169,6 +3206,7 @@
+             continue;
+           }
+ 
++          if (ctx->channel_data) jrc::session_rate(*ctx->channel_data).applied.store(ctx->config.bitrate, std::memory_order_relaxed);
+           pos->session->request_normal_frame();
+ 
+           ++pos;
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -34,6 +34,7 @@
+ #include "jrc_display_target.hpp"
+ #include "jrc_privacy_intent.hpp"
+ #include "stream.h"
++#include "jrc_adaptive_rate.hpp"
+ #include "sync.h"
+ #include "video.h"
+ 
+@@ -618,6 +619,14 @@
+       return stream::session::live_video_id(**_session_slots->begin());
+     }
+ 
++    int encoder_rate() {
++      auto lg = _session_slots.lock();
++      if (_session_slots->size() != 1) return 0;
++      auto &session = **_session_slots->begin();
++      return stream::session::state(session) == stream::session::state_e::RUNNING ?
++        jrc::session_rate(session).applied.load(std::memory_order_relaxed) : 0;
++    }
++
+     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+ 
+     /**
+@@ -743,6 +752,8 @@
+   uint32_t single_live_video_id() {
+     return server.single_live_video_id();
+   }
++
++  int encoder_rate() { return server.encoder_rate(); }
+ 
+   void terminate_sessions() {
+     server.clear(true);
+@@ -923,6 +934,7 @@
+     }
+ #endif
+     if (config::sunshine.jrc_managed_mode) features |= stream::JRC_DISPLAY_RECONNECT_FEATURE;
++    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u;
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -130,6 +130,7 @@
+   int session_count();
+ 
+   uint32_t single_live_video_id();
++  int encoder_rate();
+ 
+   /**
+    * @brief Terminates all running streaming sessions.
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1792,6 +1792,7 @@
+         const jrc::privacy_scope scope=session&&epoch==jrc::physical_capture_lease::live_epoch()?jrc::privacy_scope{session,epoch}:jrc::privacy_scope{};
+         const auto intent=jrc::privacy_intents::observe(scope);
+         nlohmann::json data = {{"protocol",1},{"displays",jrc::desktop_services::displays()},{"clipboardText",true},
++                              {"adaptiveRate",true},{"encoderKbps",rtsp_stream::encoder_rate()},
+                               {"privacy",{{"authorized",bool(intent.grant)},{"phase",jrc::privacy_report::observe(scope)}}}};
+         response->write(data.dump(),headers);
+       };
+--- a/src/jrc_desktop_services.hpp
++++ b/src/jrc_desktop_services.hpp
+@@ -81,7 +81,10 @@
+       RECT rect{};bool selected=false;
+       for(const auto& tile:tiles)if(tile.name==source.viewGdiDeviceName){rect=tile.bounds;selected=true;break;}
+       if(tiles.empty()&&jrc::has_display_target(config::sunshine.jrc_managed_mode,config::video.output_name)){
+-        const auto pathText=utf8(target.monitorDevicePath);
++        auto pathText=utf8(target.monitorDevicePath);
++        // Win32DisplayTopology canonicalizes validated ASCII CCD paths to uppercase
++        // before hex encoding. CCD returns mixed case, including the interface GUID.
++        for (auto &c : pathText) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+         const auto identity=hex(reinterpret_cast<const unsigned char*>(pathText.data()),pathText.size());
+         // Profile identities are UTF-8 hex, matching the exact active CCD target.
+         auto expected=std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size());

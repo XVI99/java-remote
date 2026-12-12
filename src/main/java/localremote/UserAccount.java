@@ -100,7 +100,7 @@ final class UserAccount implements AutoCloseable {
     }
     static String normalize(String input)throws IOException{
         if(input==null)throw new IOException("请输入账号。");
-        String value=Normalizer.normalize(input.strip(),Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        String value=Normalizer.normalize(input,Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
         if(value.isEmpty()||value.length()>128||value.codePoints().anyMatch(Character::isISOControl))throw new IOException("请输入有效账号。");
         return value;
     }

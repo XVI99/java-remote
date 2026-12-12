@@ -92,7 +92,7 @@ public final class RemoteServer {
         if(online&&!bind.equals("127.0.0.1"))throw new IllegalArgumentException("内置公网模式只允许Java后端绑定127.0.0.1");
         if(online&&helper==null){
             Path location=Path.of(RemoteServer.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toAbsolutePath();
-            Path folder=Files.isRegularFile(location)?location.getParent():Path.of("dist").toAbsolutePath();
+            Path folder=Files.isRegularFile(location)?location.getParent():Path.of("build","legacy").toAbsolutePath();
             helper=folder.resolve(System.getProperty("os.name").startsWith("Windows")?"network-helper.exe":"network-helper");
         }
         String token=null;

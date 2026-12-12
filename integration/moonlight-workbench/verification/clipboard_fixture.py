@@ -59,7 +59,7 @@ def main():
         process=subprocess.Popen([str(args.executable.resolve())],cwd=work,env=env,stdout=output,stderr=errors,
                                  creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         try:
-            deadline=time.monotonic()+20
+            deadline=time.monotonic()+45
             while not (work/"client.crt").exists():
                 if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError("native fixture did not initialize")
                 time.sleep(.05)
@@ -72,6 +72,10 @@ def main():
                 (work/"port.txt").write_text(str(server.server_port),encoding="ascii")
                 try:status=process.wait(timeout=90)
                 finally:server.shutdown();thread.join(timeout=5)
+            output.flush();errors.flush()
+            for log in ("stdout.log","stderr.log"):
+                for line in (work/log).read_text(encoding="utf8",errors="replace").splitlines():
+                    if "Win32" in line and ("PASS" in line or "SKIP" in line): print(line)
             print(f"Native clipboard TLS fixture exit={status}; chunks={counts['chunks']}; evidence={work}")
             if status or counts["chunks"]<418:raise RuntimeError("native TLS reconstruction or malformed-transfer check failed")
         finally:

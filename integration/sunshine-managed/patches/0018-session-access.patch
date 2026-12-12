@@ -1,0 +1,416 @@
+diff --git a/src/jrc_session_access.hpp b/src/jrc_session_access.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/jrc_session_access.hpp
+@@ -0,0 +1,34 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++#include <string_view>
++
++namespace jrc {
++  // A mode change is accepted only from the encrypted control channel of this
++  // stream. Each transition invalidates all earlier clipboard requests.
++  class session_access {
++    std::atomic<std::uint32_t> version {0};
++
++  public:
++    static constexpr std::uint32_t feature = 0x04000000u;
++    static constexpr std::uint16_t command = 0x4a74;
++
++    bool controlling() const {
++      return (version.load(std::memory_order_acquire) & 1u) != 0;
++    }
++
++    void set_control(bool enabled) {
++      auto before = version.load(std::memory_order_relaxed);
++      while ((before & 1u) != unsigned(enabled) &&
++             !version.compare_exchange_weak(before, before + 1, std::memory_order_release, std::memory_order_relaxed)) {}
++    }
++
++    std::uint64_t scope(std::uint32_t session, std::string_view owner,
++                        std::string_view requester, bool active) const {
++      if (!active || !session || owner.empty() || owner != requester) return 0;
++      const auto v = version.load(std::memory_order_acquire);
++      return (v & 1u) ? (std::uint64_t(session) << 32) | v : 0;
++    }
++  };
++}
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -28,6 +28,7 @@
+ #include "config.h"
+ #include "jrc_display_target.hpp"
+ #include "jrc_desktop_services.hpp"
++#include <map>
+ #include "jrc_privacy_report.hpp"
+ #include "jrc_capture_lease.hpp"
+ #include "display_device.h"
+@@ -70,6 +71,11 @@
+   /**
+    * @brief HTTPS server backend that adds Sunshine's client-certificate verification.
+    */
++  struct paired_identity {
++    std::string cert;
++    std::string name;
++  };
++
+   class SunshineHTTPSServer: public SimpleWeb::ServerBase<SunshineHTTPS> {
+   public:
+     /**
+@@ -87,10 +93,23 @@
+       context.use_private_key_file(private_key_file, boost::asio::ssl::context::pem);
+     }
+ 
++    // SimpleWeb creates a new Request per keep-alive message. Associate the
++    // negotiated identity with the lifetime of its verified TCP connection.
++    paired_identity identity(const std::shared_ptr<Request> &request);
++
+     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
+     std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>)> on_verify_failed;  ///< Handler used to return the pairing challenge when client verification fails.
+ 
+   protected:
++    using endpoint = boost::asio::ip::tcp::endpoint;
++    using socket_key = std::pair<endpoint, endpoint>;
++    struct binding {
++      std::weak_ptr<Connection> connection;
++      std::string cert;
++    };
++    std::mutex bindings_mutex;
++    std::map<socket_key, binding> bindings;
++
+     boost::asio::ssl::context context {boost::asio::ssl::context::tls_server};  ///< TLS server context configured with Sunshine's certificate and protocol policy.
+ 
+     /**
+@@ -119,6 +138,24 @@
+         if (verify && !verify(session->connection->socket->native_handle())) {
+           this->write(session, on_verify_failed);
+         } else {
++          if (verify) {
++            auto ssl = session->connection->socket->native_handle();
++            crypto::x509_t peer {
++#if OPENSSL_VERSION_MAJOR >= 3
++              SSL_get1_peer_certificate(ssl)
++#else
++              SSL_get_peer_certificate(ssl)
++#endif
++            };
++            if (!peer) {
++              this->write(session, on_verify_failed);
++              return;
++            }
++            std::lock_guard lock {bindings_mutex};
++            std::erase_if(bindings, [](const auto &entry) { return entry.second.connection.expired(); });
++            bindings[{session->request->local_endpoint(), session->request->remote_endpoint()}] =
++              binding {session->connection, crypto::pem(peer)};
++          }
+           this->read(session);
+         }
+       } else if (this->on_error) {
+@@ -214,9 +251,23 @@
+   client_t client_root;  ///< In-memory representation of the paired-client database.
+   std::atomic<uint32_t> session_id_counter;  ///< Monotonic counter used to allocate GameStream session IDs.
+ 
+-  // Set by TLS verify callback, read by launch/resume handler (single-threaded HTTPS server)
+-  std::string last_verified_client_cert;  ///< Last client certificate accepted by the TLS verify callback.  // NOSONAR(cpp:S5421): intentionally mutable global
+-  std::string last_verified_client_name;  ///< Friendly name of last client certificate accepted by the TLS verify callback. // NOSONAR(cpp:S5421): intentionally mutable global
++  paired_identity SunshineHTTPSServer::identity(const std::shared_ptr<Request> &request) {
++    std::string cert;
++    const socket_key key {request->local_endpoint(), request->remote_endpoint()};
++    if (!key.first.port() || !key.second.port()) return {};
++    {
++      std::lock_guard lock {bindings_mutex};
++      const auto it = bindings.find(key);
++      if (it == bindings.end() || it->second.connection.expired()) return {};
++      cert = it->second.cert;
++    }
++    // A certificate disabled on a persistent connection must stop working too.
++    std::lock_guard lock {client_auth_mutex()};
++    for (const auto &client : client_root.named_devices) {
++      if (client.enabled && !cert.empty() && client.cert == cert) return {cert, client.name};
++    }
++    return {};
++  }
+ 
+   /**
+    * @brief Case-insensitive map used for HTTP headers and query parameters.
+@@ -489,7 +540,7 @@
+    * @param args Arguments forwarded to the callable or parser.
+    * @return Constructed launch session object.
+    */
+-  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args) {
++  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args, const paired_identity &owner) {
+     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
+ 
+     launch_session->id = ++session_id_counter;
+@@ -537,8 +588,8 @@
+       launch_session->rtsp_iv_counter = 0;
+     }
+     launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
+-    launch_session->client_cert = last_verified_client_cert;
+-    launch_session->client_name = last_verified_client_name;
++    launch_session->client_cert = owner.cert;
++    launch_session->client_name = owner.name;
+ 
+     // Generate the unique identifiers for this connection that we will send later during RTSP handshake
+     std::array<unsigned char, 8> raw_payload;
+@@ -1382,7 +1433,7 @@
+    * @param response HTTP response object to populate.
+    * @param request HTTP request data from the client.
+    */
+-  void launch(bool &host_audio, resp_https_t response, req_https_t request) {
++  void launch(bool &host_audio, resp_https_t response, req_https_t request, const paired_identity &owner) {
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1430,7 +1481,7 @@
+     }
+ 
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+-    auto launch_session = make_launch_session(host_audio, args);
++    auto launch_session = make_launch_session(host_audio, args, owner);
+ 
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1501,7 +1552,7 @@
+    * @param response HTTP response object to populate.
+    * @param request HTTP request data from the client.
+    */
+-  void resume(bool &host_audio, resp_https_t response, req_https_t request) {
++  void resume(bool &host_audio, resp_https_t response, req_https_t request, const paired_identity &owner) {
+     print_req<SunshineHTTPS>(request);
+ 
+     pt::ptree tree;
+@@ -1551,7 +1602,7 @@
+     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+-    const auto launch_session = make_launch_session(host_audio, args);
++    const auto launch_session = make_launch_session(host_audio, args, owner);
+ 
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+@@ -1754,8 +1805,6 @@
+         return verified;
+       }
+ 
+-      last_verified_client_cert = pem;
+-      last_verified_client_name = client_name;
+       verified = 1;
+ 
+       return verified;
+@@ -1783,25 +1832,42 @@
+     };
+     if (config::sunshine.jrc_managed_mode) {
+       // These routes exist ONLY on the certificate-verified paired HTTPS server.
+-      https_server.resource["^/jrc/desktop$"]["GET"] = [](resp_https_t response, req_https_t) {
++      https_server.resource["^/jrc/desktop$"]["GET"] = [&https_server](resp_https_t response, req_https_t request) {
++        const auto owner = https_server.identity(request);
++        if (owner.cert.empty()) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
++        const auto access = rtsp_stream::desktop_scope(owner.cert);
+         SimpleWeb::CaseInsensitiveMultimap headers;
+         headers.emplace("Content-Type","application/json");
+         headers.emplace("Cache-Control","no-store");
+         const auto epoch=jrc::physical_capture_lease::live_epoch();
+-        const auto session=epoch?rtsp_stream::single_live_video_id():0;
++        const auto session=epoch && access ? rtsp_stream::single_live_video_id() : 0;
+         const jrc::privacy_scope scope=session&&epoch==jrc::physical_capture_lease::live_epoch()?jrc::privacy_scope{session,epoch}:jrc::privacy_scope{};
+         const auto intent=jrc::privacy_intents::observe(scope);
+-        nlohmann::json data = {{"protocol",1},{"displays",jrc::desktop_services::displays()},{"clipboardText",true},
++        nlohmann::json data = {{"protocol",1},{"displays",jrc::desktop_services::displays()},{"clipboardText",access != 0},
++                              {"sessionAccess",true},{"textScope",std::to_string(access)},
+                               {"adaptiveRate",true},{"encoderKbps",rtsp_stream::encoder_rate()},
+                               {"privacy",{{"authorized",bool(intent.grant)},{"phase",jrc::privacy_report::observe(scope)}}}};
++#ifdef _WIN32
++        if (access) data["clipboardRevision"] = std::to_string(GetClipboardSequenceNumber());
++#endif
+         response->write(data.dump(),headers);
+       };
+-      https_server.resource["^/jrc/clipboard$"]["GET"] = [](resp_https_t response, req_https_t request) {
+-        if (rtsp_stream::session_count() == 0) {
++      https_server.resource["^/jrc/clipboard$"]["GET"] = [&https_server](resp_https_t response, req_https_t request) {
++        const auto owner = https_server.identity(request);
++        const auto access = rtsp_stream::desktop_scope(owner.cert);
++        if (!access) {
+           response->write(SimpleWeb::StatusCode::client_error_forbidden);
+           return;
+         }
+         const auto arguments = request->parse_query_string();
++        const auto scope = arguments.find("scope");
++        if (scope == arguments.end() || scope->second != std::to_string(access)) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
+         std::uint64_t revision = 0, offset = 0;
+         const auto rev = arguments.find("revision"), pos = arguments.find("offset");
+         if (rev == arguments.end() || pos == arguments.end() ||
+@@ -1813,16 +1879,31 @@
+         headers.emplace("Content-Type","application/json");
+         headers.emplace("Cache-Control","no-store");
+         // Deliberately never call the request logger for clipboard data or metadata.
+-        response->write(jrc::desktop_services::clipboard(revision,offset).dump(),headers);
++        const auto text = jrc::desktop_services::clipboard(revision,offset);
++        if (https_server.identity(request).cert != owner.cert || rtsp_stream::desktop_scope(owner.cert) != access) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
++        response->write(text.dump(),headers);
+       };
+     }
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+-    https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
+-      launch(host_audio, resp, req);
++    https_server.resource["^/launch$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
++      const auto owner = https_server.identity(req);
++      if (owner.cert.empty()) {
++        resp->write(SimpleWeb::StatusCode::client_error_forbidden);
++        return;
++      }
++      launch(host_audio, resp, req, owner);
+     };
+-    https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) {
+-      resume(host_audio, resp, req);
++    https_server.resource["^/resume$"]["GET"] = [&host_audio, &https_server](auto resp, auto req) {
++      const auto owner = https_server.identity(req);
++      if (owner.cert.empty()) {
++        resp->write(SimpleWeb::StatusCode::client_error_forbidden);
++        return;
++      }
++      resume(host_audio, resp, req, owner);
+     };
+     https_server.resource["^/cancel$"]["GET"] = cancel;
+ 
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -35,6 +35,7 @@
+ #include "jrc_privacy_intent.hpp"
+ #include "stream.h"
+ #include "jrc_adaptive_rate.hpp"
++#include "jrc_session_access.hpp"
+ #include "sync.h"
+ #include "video.h"
+ 
+@@ -619,6 +620,12 @@
+       return stream::session::live_video_id(**_session_slots->begin());
+     }
+ 
++    uint64_t desktop_scope(const std::string &cert) {
++      auto lg = _session_slots.lock();
++      if (_session_slots->size() != 1) return 0;
++      return stream::session::desktop_scope(**_session_slots->begin(), cert);
++    }
++
+     int encoder_rate() {
+       auto lg = _session_slots.lock();
+       if (_session_slots->size() != 1) return 0;
+@@ -747,6 +754,10 @@
+     server.clear(false);
+ 
+     return server.session_count();
++  }
++
++  uint64_t desktop_scope(const std::string &cert) {
++    return server.desktop_scope(cert);
+   }
+ 
+   uint32_t single_live_video_id() {
+@@ -934,7 +945,7 @@
+     }
+ #endif
+     if (config::sunshine.jrc_managed_mode) features |= stream::JRC_DISPLAY_RECONNECT_FEATURE;
+-    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u;
++    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u | jrc::session_access::feature;
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+diff --git a/src/rtsp.h b/src/rtsp.h
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -130,6 +130,7 @@
+   int session_count();
+ 
+   uint32_t single_live_video_id();
++  uint64_t desktop_scope(const std::string &cert);
+   int encoder_rate();
+ 
+   /**
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -32,6 +32,7 @@
+ #include "stream.h"
+ #include "jrc_capture_lease.hpp"
+ #include "jrc_adaptive_rate.hpp"
++#include "jrc_session_access.hpp"
+ #include "jrc_canvas_pick.hpp"
+ #include "jrc_display_target.hpp"
+ #include "jrc_privacy_intent.hpp"
+@@ -509,6 +510,7 @@
+    */
+   struct session_t {
+     jrc::adaptive_rate adaptive;
++    jrc::session_access desktop_access;
+     config_t config;  ///< Stream or encoder configuration captured for the worker.
+ 
+     safe::mail_t mail;  ///< Mailbox used to distribute packets and lifecycle events.
+@@ -1349,6 +1351,21 @@
+ #endif
+       }
+ 
++      if (type == jrc::session_access::command) {
++        if (config::sunshine.jrc_managed_mode && !session->client_cert.empty() &&
++            session->config.controlProtocolType == 13 &&
++            (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) &&
++            next_payload.size() == 1 && (next_payload[0] == 0 || next_payload[0] == 1) &&
++            session::state(*session) == session::state_e::RUNNING) {
++          const bool control = next_payload[0] == 1;
++          session->desktop_access.set_control(control);
++          if (!control) {
++            jrc::privacy_intents::request({session::live_video_id(*session), jrc::physical_capture_lease::live_epoch()}, false);
++          }
++        }
++        return;
++      }
++
+       if (type == 0x4a73) {
+         if (config::sunshine.jrc_managed_mode && !session->client_cert.empty() &&
+             session->config.controlProtocolType == 13 && next_payload.size() == 2 &&
+@@ -1361,7 +1378,7 @@
+       }
+ 
+       if (type == jrc::privacy_control_type) {
+-        if (config::sunshine.jrc_managed_mode && next_payload.size() == 1 &&
++        if (config::sunshine.jrc_managed_mode && session->desktop_access.controlling() && next_payload.size() == 1 &&
+             (next_payload.front() == 0 || next_payload.front() == 1)) {
+           jrc::privacy_intents::request({session::live_video_id(*session), jrc::physical_capture_lease::live_epoch()},
+                                         next_payload.front() == 1);
+@@ -2366,6 +2383,11 @@
+       return session.state.load(std::memory_order_relaxed);
+     }
+ 
++    uint64_t desktop_scope(session_t &session, const std::string &cert) {
++      return session.desktop_access.scope(session.launch_session_id, session.client_cert, cert,
++                                          state(session) == state_e::RUNNING);
++    }
++
+     uint32_t live_video_id(session_t &session) {
+       if (state(session) != state_e::RUNNING || session.client_cert.empty() || session.config.monitor.dynamicRange ||
+           session.config.controlProtocolType != 13) return 0;
+diff --git a/src/stream.h b/src/stream.h
+--- a/src/stream.h
++++ b/src/stream.h
+@@ -94,6 +94,7 @@
+ 
+     // Session identity is public only through the trusted loopback management route.
+     uint32_t live_video_id(session_t &session);
++    uint64_t desktop_scope(session_t &session, const std::string &cert);
+     /**
+      * @brief Return the paired client certificate for a stream session.
+      *

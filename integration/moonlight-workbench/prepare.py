@@ -41,8 +41,42 @@ def main():
             raise ValueError(f"Expected one locked Common C fragment in {name}.")
         pending[path] = before.replace(original, replacement, 1)
 
+    replace_common("src/ControlStream.c", "static atomic_uint lastEnetRtt;", """static atomic_uint lastEnetRtt;
+static atomic_uint jrcLossReport;
+uint32_t LiJavaRemoteLossReport(void) {
+    return atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+}""")
+    replace_common("src/ControlStream.c", "    atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);",
+                   """    atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);
+    atomic_store_explicit(&jrcLossReport, 0, memory_order_relaxed);""")
+    replace_common("src/ControlStream.c", "            lastIntervalLossPercentage = frameLossPercent;",
+                   """            lastIntervalLossPercentage = frameLossPercent;
+            if (intervalTotalFrameCount >= 10 && frameLossPercent >= 0 && frameLossPercent <= 100) {
+                uint32_t sequence = (atomic_load_explicit(&jrcLossReport, memory_order_relaxed) >> 8) + 1;
+                atomic_store_explicit(&jrcLossReport, (sequence << 8) | (uint32_t)frameLossPercent, memory_order_relaxed);
+            }""")
     control_anchor = "// Called by the input stream to send a packet for Gen 5+ servers"
-    replace_common("src/ControlStream.c", control_anchor, """int LiSendJavaRemotePrivacyRequest(int enabled) {
+    replace_common("src/ControlStream.c", control_anchor, """int LiJavaRemoteRateSupported(void) {
+    return IS_SUNSHINE() && encryptedControlStream && (SunshineFeatureFlags & 0x08000000u) &&
+           (EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2);
+}
+
+int LiSendJavaRemoteMode(int control) {
+    if (!IS_SUNSHINE() || !encryptedControlStream || !(SunshineFeatureFlags & 0x04000000u) ||
+        !(EncryptionFeaturesEnabled & SS_ENC_CONTROL_V2)) return LI_ERR_UNSUPPORTED;
+    const uint8_t request = control ? 1 : 0;
+    return sendMessageAndForget(0x4a74, sizeof(request), &request, CTRL_CHANNEL_GENERIC,
+                                ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
+}
+
+int LiSendJavaRemoteRate(uint16_t permille) {
+    if (!LiJavaRemoteRateSupported() || permille < 200 || permille > 1000) return LI_ERR_UNSUPPORTED;
+    const uint8_t request[] = { (uint8_t)(permille >> 8), (uint8_t)permille };
+    return sendMessageAndForget(0x4a73, sizeof(request), request, CTRL_CHANNEL_GENERIC,
+                                ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
+}
+
+int LiSendJavaRemotePrivacyRequest(int enabled) {
     if (!IS_SUNSHINE() || !encryptedControlStream || !(SunshineFeatureFlags & 0x40000000u)) {
         return LI_ERR_UNSUPPORTED;
     }
@@ -105,7 +139,10 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
             raise ValueError(f"Expected one locked source fragment in {name}.")
         pending[path] = before.replace(original, replacement, 1)
 
-    replace("app.pro", "    TARGET = Moonlight", "    TARGET = JavaRemoteClient")
+    replace("app.pro", "    TARGET = Moonlight", "    TARGET = giantsRemoteClient")
+    replace("app.pro", "QMAKE_TARGET_DESCRIPTION = Moonlight Game Streaming Client", "QMAKE_TARGET_DESCRIPTION = giantsRemote")
+    replace("app.pro", "QMAKE_TARGET_PRODUCT = Moonlight", "QMAKE_TARGET_PRODUCT = giantsRemote")
+    replace("app.pro", "QMAKE_TARGET_COMPANY = Moonlight Game Streaming Project", "QMAKE_TARGET_COMPANY = giantsRemote")
     replace("app.pro", "    RC_ICONS = moonlight.ico", "    RC_ICONS = workbench/JavaRemote.ico")
     replace("main.cpp", 'app.setWindowIcon(QIcon(":/res/moonlight.svg"));', 'app.setWindowIcon(QIcon(":/jrc/app-icon.png"));')
     replace("streaming/session.cpp", '''    QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
@@ -117,12 +154,12 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
     svgImage = svgImage.scaled(ICON_SIZE, ICON_SIZE, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                        .convertToFormat(QImage::Format_RGBA8888);''')
     replace("app.pro", "    resources.qrc \\", "    workbench/workbench.qrc \\\n    resources.qrc \\")
-    pending[app / "app.pro"] = content("app.pro") + "\nQT += multimedia\nSOURCES += workbench/FramePublisher.cpp\nHEADERS += workbench/LocalAccess.hpp workbench/RemoteSession.hpp workbench/WorkbenchChannel.hpp workbench/PeerServices.hpp workbench/FrameStore.hpp workbench/FrameSource.hpp workbench/RemoteWorkspace.hpp workbench/RemoteVideoItem.hpp\n"
-    replace("main.cpp", "#include <QQmlApplicationEngine>", '#include "workbench/LocalAccess.hpp"\n#include "workbench/RemoteSession.hpp"\n#include "workbench/PeerServices.hpp"\n#include "workbench/RemoteWorkspace.hpp"\n#include "workbench/RemoteVideoItem.hpp"\n#include <QQmlApplicationEngine>')
+    pending[app / "app.pro"] = content("app.pro") + "\nQT += multimedia\nSOURCES += workbench/FramePublisher.cpp workbench/TextureSurface.cpp workbench/WorkbenchTray.cpp\nwin32:LIBS += -lshell32\nHEADERS += workbench/TextureSurface.hpp workbench/D3DTextureWriter.hpp workbench/WorkbenchTray.hpp workbench/RecoveryClock.hpp workbench/StreamPolicy.hpp workbench/LocalAccess.hpp workbench/RemoteSession.hpp workbench/WorkbenchChannel.hpp workbench/PeerServices.hpp workbench/FrameStore.hpp workbench/FrameTiming.hpp workbench/FrameSource.hpp workbench/RemoteWorkspace.hpp workbench/RemoteVideoItem.hpp\n"
+    replace("main.cpp", "#include <QQmlApplicationEngine>", '#include "workbench/LocalAccess.hpp"\n#include "workbench/WorkbenchTray.hpp"\n#include "workbench/RecoveryClock.hpp"\n#include "workbench/RemoteSession.hpp"\n#include "workbench/PeerServices.hpp"\n#include "workbench/RemoteWorkspace.hpp"\n#include "workbench/RemoteVideoItem.hpp"\n#include "workbench/TextureSurface.hpp"\n#include <QQmlApplicationEngine>')
     replace("main.cpp", '    qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");',
-            '    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");\n    qmlRegisterUncreatableType<DisplayGroup>("JavaRemoteLocal", 1, 0, "DisplayGroup", "Owned display group");\n    qmlRegisterUncreatableType<FrameSource>("JavaRemoteLocal", 1, 0, "FrameSource", "Owned decoded frames");\n    qmlRegisterType<PeerServices>("JavaRemoteLocal", 1, 0, "PeerServices");\n    qmlRegisterType<RemoteSession>("JavaRemoteLocal", 1, 0, "RemoteSession");\n    qmlRegisterType<LocalAccess>("JavaRemoteLocal", 1, 0, "LocalAccess");\n    qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");')
+            '    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");\n    qmlRegisterUncreatableType<DisplayGroup>("JavaRemoteLocal", 1, 0, "DisplayGroup", "Owned display group");\n    qmlRegisterUncreatableType<FrameSource>("JavaRemoteLocal", 1, 0, "FrameSource", "Owned decoded frames");\n    qmlRegisterType<PeerServices>("JavaRemoteLocal", 1, 0, "PeerServices");\n    qmlRegisterType<RemoteSession>("JavaRemoteLocal", 1, 0, "RemoteSession");\n    qmlRegisterType<RecoveryClock>("JavaRemoteLocal", 1, 0, "RecoveryClock");\n    qmlRegisterType<WorkbenchTray>("JavaRemoteLocal", 1, 0, "WorkbenchTray");\n    qmlRegisterType<LocalAccess>("JavaRemoteLocal", 1, 0, "LocalAccess");\n    qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");')
     replace("main.cpp", "    QQmlApplicationEngine engine;", '    qputenv("QT_MEDIA_BACKEND", "windows");\n    QQmlApplicationEngine engine;')
-    replace("main.cpp", '    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");', '    qmlRegisterType<RemoteVideoItem>("JavaRemoteLocal", 1, 0, "RemoteVideoItem");\n    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");')
+    replace("main.cpp", '    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");', '    qmlRegisterType<TextureSurface>("JavaRemoteLocal", 1, 0, "TextureSurface");\n    qmlRegisterType<RemoteVideoItem>("JavaRemoteLocal", 1, 0, "RemoteVideoItem");\n    qmlRegisterType<RemoteWorkspace>("JavaRemoteLocal", 1, 0, "RemoteWorkspace");')
     replace("backend/computermanager.h", "void pairHost(NvComputer* computer, QString pin);", "void pairHost(NvComputer* computer, QString pin, QByteArray expectedCertificate = {});")
     replace("backend/computermanager.cpp", "PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin)", "PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin, QByteArray expectedCertificate)")
     replace("backend/computermanager.cpp", "          m_Pin(pin)", "          m_Pin(pin), m_ExpectedCertificate(expectedCertificate)")
@@ -151,13 +188,29 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
 
             // Pin this cert for TLS until pairing is complete.""")
     replace("streaming/video/ffmpeg.cpp", '#include "ffmpeg.h"', '#include "ffmpeg.h"\nbool publishWorkbenchFrame(const AVFrame* frame);')
-    replace("streaming/video/ffmpeg.cpp", "                    m_Pacer->submitFrame(frame);", "                    publishWorkbenchFrame(frame);\n                    m_Pacer->submitFrame(frame);")
+    replace("streaming/video/ffmpeg.cpp", "                    m_Pacer->submitFrame(frame);", """                    // Shared viewers are presented by Qt. Do not render the same full canvas
+                    // a second time into the hidden SDL window.
+                    if (publishWorkbenchFrame(frame)) {
+                        if (auto* active = Session::get()) active->workbenchFrameRendered();
+#ifdef JRC_WORKBENCH_VERIFICATION
+                        extern void sampleWorkbenchPrivacyFrame(const AVFrame*);
+                        if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_PRIVACY")) sampleWorkbenchPrivacyFrame(frame);
+#endif
+                        av_frame_free(&frame);
+                    } else {
+                        m_Pacer->submitFrame(frame);
+                    }""")
     replace("main.cpp", '        engine.rootContext()->setContextProperty("initialView", initialView);', '''        engine.rootContext()->setContextProperty("managedViewer", !qEnvironmentVariableIsEmpty("JRC_WORKBENCH_SESSION_KEY"));
         engine.rootContext()->setContextProperty("workbenchInitialControl", qEnvironmentVariable("JRC_WORKBENCH_CONTROL") != QStringLiteral("0"));
         engine.rootContext()->setContextProperty("initialView", initialView);''')
+    replace("main.cpp", "    return err;", """    // Distinguish normal quit from a forced exit with status 0.
+    if (err == 0 && qEnvironmentVariableIsEmpty("JRC_WORKBENCH_SESSION_KEY") &&
+        qEnvironmentVariableIntValue("JRC_WORKBENCH_SUPERVISED") == 1) return 0x4a52;
+    return err;""")
     replace("main.cpp", 'setOrganizationName("Moonlight Game Streaming Project")', 'setOrganizationName("JavaRemote")')
     replace("main.cpp", 'setOrganizationDomain("moonlight-stream.com")', 'setOrganizationDomain("javaremote.local")')
-    replace("main.cpp", 'setApplicationName("Moonlight")', 'setApplicationName("JavaRemoteClient")')
+    # Keep the original settings namespace and already-paired client identity.
+    replace("main.cpp", 'setApplicationName("Moonlight")', 'setApplicationName("JavaRemoteClient");\n    QGuiApplication::setApplicationDisplayName("giantsRemote")')
     replace("main.cpp", 'initialView = "qrc:/gui/PcView.qml";', 'initialView = "qrc:/jrc/Workbench.qml";')
     replace("settings/streamingpreferences.cpp", """    width = settings.value(SER_WIDTH, 1920).toInt();
     height = settings.value(SER_HEIGHT, 1080).toInt();
@@ -180,9 +233,24 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
                      "SOURCES += workbench/WorkbenchProbe.cpp workbench/WorkbenchInputProbe.cpp workbench/WorkbenchPrivacyProbe.cpp workbench/WorkbenchWindowProbe.cpp\n"
                      "HEADERS += workbench/WorkbenchInputProbe.hpp\n")
     if options.verify:
+        # A real Explorer is desktop-specific. Check the native icon without
+        # loading any workbench, networking, or foreground user interface.
+        replace("main.cpp", "    QQmlApplicationEngine engine;", """    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_TRAY_REGISTRATION")) {
+        qputenv("JRC_WORKBENCH_VERIFY_NATIVE_TRAY", "1");
+        QWindow hidden;
+        WorkbenchTray tray;
+        tray.attach(&hidden);
+        return tray.hideToTray() && !hidden.isVisible() ? 0 : 7;
+    }
+    QQmlApplicationEngine engine;""")
         replace("main.cpp", "#include <QQmlApplicationEngine>", verify_declaration + "#include <QQmlApplicationEngine>")
         replace("main.cpp", image_started, image_started + verify_hook)
         pending[project_file] = content("app.pro") + verify_source
+        replace("main.cpp", "    SDL_SetMainReady();", """    SDL_SetMainReady();
+    if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLIPBOARD_STATION")) {
+        extern int checkPrivateClipboard();
+        return checkPrivateClipboard();
+    }""")
         replace("main.cpp", "    QQmlApplicationEngine engine;", """    if (!qEnvironmentVariableIsEmpty("JRC_WORKBENCH_SESSION_KEY") &&
             qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WINDOWS")) return runWorkbenchViewerFixture();
     QQmlApplicationEngine engine;""")
@@ -191,6 +259,10 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
     minimumWidth: 720
     minimumHeight: 530
     color: Application.styleHints.colorScheme === Qt.ColorScheme.Dark ? "#152037" : "#e6eef8" """.rstrip())
+    # Only the upstream settings view consumes this optional discovery pass.
+    # The streaming process still negotiates the decoder when starting each stream.
+    replace("gui/main.qml", "        if (isGuiLaunch) {\n            // Display any modal dialogs",
+            "        if (isGuiLaunch && initialView !== 'qrc:/jrc/Workbench.qml') {\n            // Display any modal dialogs")
     replace("gui/main.qml", "    function doEarlyInit() {", """    function doEarlyInit() {
         StreamingPreferences.enableMdns = false
         StreamingPreferences.detectNetworkBlocking = false
@@ -268,7 +340,7 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
 void
 NvHTTP::startApp""")
     replace("gui/computermodel.h", "    Q_INVOKABLE void deleteComputer", """    Q_INVOKABLE QVariantMap workbenchDevice(const QString& id) const;
-    Q_INVOKABLE QVariantMap workbenchDeviceAtAddress(const QString& address) const;
+    Q_INVOKABLE QVariantMap workbenchDeviceAtAddress(const QString& address, int port, const QString& certificate) const;
     Q_INVOKABLE void pairAccountComputer(int row, const QString& pin, const QString& certificate);
     enum WorkbenchRecoveryResult { HostUnavailable, PairingInvalid, HostReady };
     Q_ENUM(WorkbenchRecoveryResult)
@@ -307,22 +379,23 @@ NvHTTP::startApp""")
                 {"address", computer->activeAddress.toString()},
                 {"certificate",QString::fromLatin1(QCryptographicHash::hash(computer->serverCert.toDer(),QCryptographicHash::Sha256).toHex())}};
     }
-    return id.isEmpty() ? QVariantMap{} : workbenchDevice(QString{});
+    return {};
 }
 
-QVariantMap ComputerModel::workbenchDeviceAtAddress(const QString& address) const
+QVariantMap ComputerModel::workbenchDeviceAtAddress(const QString& address, int port, const QString& certificate) const
 {
+    // Only join a live stream endpoint to an authenticated account record. A cached
+    // LAN/manual address or a different port must not win over the verified endpoint.
+    QString candidate;
     for (auto* computer : m_Computers) {
-        QString id;
-        {
-            QReadLocker lock(&computer->lock);
-            if (computer->activeAddress.address() != address && computer->manualAddress.address() != address &&
-                    computer->localAddress.address() != address) continue;
-            id=computer->uuid;
-        }
-        return workbenchDevice(id);
+        QReadLocker lock(&computer->lock);
+        if (computer->state != NvComputer::CS_ONLINE || computer->activeAddress.address() != address ||
+                computer->activeAddress.port() != port || computer->uuid.isEmpty()) continue;
+        candidate = computer->uuid;
+        if (!computer->serverCert.isNull() &&
+            QString::fromLatin1(QCryptographicHash::hash(computer->serverCert.toDer(),QCryptographicHash::Sha256).toHex()) == certificate) break;
     }
-    return {};
+    return candidate.isEmpty() ? QVariantMap{} : workbenchDevice(candidate);
 }
 
 void ComputerModel::pairAccountComputer(int row, const QString& pin, const QString& certificate)
@@ -418,6 +491,20 @@ Session* ComputerModel::createSessionForCurrentGame""")
 
 int AppModel::getDirectLaunchAppIndex()""")
 
+    replace("backend/nvhttp.h", "QString& rtspSessionUrl);",
+            "QString& rtspSessionUrl, const QString& screen = {});")
+    replace("backend/nvhttp.cpp", "QString& rtspSessionUrl)",
+            "QString& rtspSessionUrl, const QString& screen)")
+    replace("backend/nvhttp.cpp", '"&mode="+QString::number(streamConfig->width)',
+            '(screen.isEmpty() ? QString() : QStringLiteral("&jrcScreen=") + screen) +\n'
+            '                                   "&mode="+QString::number(streamConfig->width)')
+    replace("backend/nvhttp.cpp", '    rtspSessionUrl = getXmlString(response, "sessionUrl0");',
+            """    if (!screen.isEmpty() && getXmlString(response, "jrcScreen") != screen) {
+        throw GfeHttpResponseException(409, "The host could not confirm the selected display");
+    }
+    rtspSessionUrl = getXmlString(response, "sessionUrl0");""")
+    replace("streaming/session.cpp", "                      rtspSessionUrl);",
+            "                      rtspSessionUrl, m_WorkbenchScreen);")
     replace("streaming/session.h", "#include <QMap>", "#include <atomic>\n#include <chrono>\n#include <QMap>")
     replace("streaming/session.h", "    Q_INVOKABLE void interrupt();", """    Q_INVOKABLE void interrupt();
     Q_PROPERTY(bool workbenchMode MEMBER m_WorkbenchMode)
@@ -440,6 +527,12 @@ int AppModel::getDirectLaunchAppIndex()""")
     replace("streaming/session.cpp", '#include "session.h"', """#include "session.h"
 #include "workbench/WorkbenchChannel.hpp"
 #include "workbench/WorkbenchInputState.hpp"
+#include "workbench/StreamPolicy.hpp"
+#include "workbench/PairedDesktopClient.hpp"
+extern "C" int LiJavaRemoteRateSupported(void);
+extern "C" int LiSendJavaRemoteMode(int control);
+extern "C" int LiSendJavaRemoteRate(uint16_t permille);
+extern "C" uint32_t LiJavaRemoteLossReport(void);
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -451,10 +544,60 @@ extern "C" int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y);
 #ifdef JRC_WORKBENCH_VERIFICATION
 #include "workbench/WorkbenchInputProbe.hpp"
 #endif""")
+    replace("streaming/session.cpp", "    m_StreamConfig.fps = m_Preferences->fps;", """    m_StreamConfig.fps = m_Preferences->fps;
+    if (m_WorkbenchMode) {
+        WorkbenchChannel timing;
+        if (timing.attach()) timing.setFrameRate(m_StreamConfig.fps);
+    }""")
+    replace("streaming/session.cpp", "    m_StreamConfig.height = m_Preferences->height;", """    m_StreamConfig.height = m_Preferences->height;
+    if (m_WorkbenchMode && !m_Computer->serverCert.isNull() && !m_Computer->isNvidiaServerSoftware) {
+        try {
+            PairedDesktopClient peer(*m_Computer);
+            const auto metadata = peer.request(QStringLiteral("/jrc/desktop"));
+            if (metadata.value("protocol").toInt() == 1) {
+                const auto view = StreamPolicy::plan(metadata.value("displays").toArray(),
+                        QSize(m_StreamConfig.width, m_StreamConfig.height), qEnvironmentVariable("JRC_WORKBENCH_SCREEN"));
+                auto size = view.size;
+                m_WorkbenchScreen = view.key;
+                WorkbenchChannel route;
+                if (route.attach()) route.setScreen(view.key, view.selectable);
+#ifdef JRC_WORKBENCH_VERIFICATION
+                if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WIDE") &&
+                        m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989")) {
+                    // Stress the real encoder and decoder with the horizontal dual-2K raster.
+                    // The fixture still captures a single physical display.
+                    size = QSize(5120,1440);
+                }
+#endif
+                m_StreamConfig.width = size.width();
+                m_StreamConfig.height = size.height();
+            }
+        } catch (...) {
+            qWarning("Display layout unavailable; keeping the requested stream size");
+        }
+    }""")
+    replace("streaming/session.cpp", "    m_StreamConfig.bitrate = m_Preferences->bitrateKbps;", """    m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
+    if (m_WorkbenchMode && qEnvironmentVariableIntValue("JRC_WORKBENCH_ADAPTIVE") == 1) {
+        const double factor = double(m_StreamConfig.width) * m_StreamConfig.height /
+                              qMax(1, m_Preferences->width * m_Preferences->height);
+        m_StreamConfig.bitrate = qBound(2000, qRound(m_StreamConfig.bitrate * qMax(1., factor)), 100000);
+    }""")
+    replace("streaming/session.cpp", "    if (m_StreamConfig.width >= 3840) {",
+            "    if (m_StreamConfig.width >= 3840 && m_Computer->isNvidiaServerSoftware) {")
+    replace("streaming/session.cpp", "    // NVENC will fail to initialize when any dimension exceeds 4096 using:", """    if (m_WorkbenchMode && (m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096)) {
+        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_H264);
+        if (m_SupportedVideoFormats.empty()) {
+            emit displayLaunchError(tr("This monitor layout requires HEVC or AV1. Select a lower per-screen resolution."));
+            return false;
+        }
+    }
+
+    // NVENC will fail to initialize when any dimension exceeds 4096 using:""")
     if options.verify:
         replace("streaming/session.cpp", '#include "session.h"',
                 '#define JRC_WORKBENCH_VERIFICATION\n#include "session.h"')
     replace("streaming/session.h", "    bool m_UnexpectedTermination;", """    bool m_UnexpectedTermination;
+    QString m_WorkbenchScreen;
     bool m_WorkbenchMode = false;
     bool m_WorkbenchInitialControl = true;
     int m_WorkbenchRunningApp = -1;
@@ -533,7 +676,7 @@ void SdlInputHandler::releaseMouseButtons()
 
 void SdlInputHandler::handleMouseMotionEvent""")
     replace("streaming/session.cpp", '    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();',
-            '    std::string windowName = QStringLiteral("JavaRemote · 远控窗口").toUtf8().toStdString();')
+            '    std::string windowName = QStringLiteral("giantsRemote · 远控窗口").toUtf8().toStdString();')
     replace("streaming/session.cpp", "void Session::exec()\n{", """void Session::exec()
 {
     WorkbenchChannel workbenchChannel;
@@ -550,25 +693,30 @@ void SdlInputHandler::handleMouseMotionEvent""")
         }
     });
     bool workbenchControl = false;
+    uint64_t workbenchModeAt = 0;
     const bool canvasPickSupported = m_WorkbenchMode && (LiGetHostFeatureFlags() & 0x20000000u);
     bool workbenchChoosingScreen = false;
     SDL_Point workbenchPickDown{-1, -1};
     std::chrono::steady_clock::time_point workbenchPickHintUntil{};
     auto showWorkbenchViewerTitle = [&]() {
-        SDL_SetWindowTitle(m_Window, canvasPickSupported ? u8"JavaRemote · 观看模式 · F6 选屏 · F8 开启控制"
-                                                        : u8"JavaRemote · 观看模式 · F8 开启控制");
+        SDL_SetWindowTitle(m_Window, canvasPickSupported ? u8"giantsRemote · 观看模式 · F6 选屏 · F8 开启控制"
+                                                        : u8"giantsRemote · 观看模式 · F8 开启控制");
     };
     auto setWorkbenchControl = [&](bool enabled) {
         if (workbenchControl == enabled) return;
         workbenchControl = enabled;
+        if (managedViewer) {
+            LiSendJavaRemoteMode(enabled);
+            workbenchModeAt = SDL_GetTicks64();
+        }
         if (!enabled) {
             sharedInput.release();
             m_InputHandler->raiseAllKeys();
             m_InputHandler->releaseMouseButtons();
         }
         m_InputHandler->setCaptureActive(!sharedViewer && enabled && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS));
-        if (enabled) SDL_SetWindowTitle(m_Window, canvasPickSupported ? u8"JavaRemote · 控制模式 · F6 选屏 · Esc 释放输入"
-                                                                    : u8"JavaRemote · 控制模式 · Esc 释放输入");
+        if (enabled) SDL_SetWindowTitle(m_Window, canvasPickSupported ? u8"giantsRemote · 控制模式 · F6 选屏 · Esc 释放输入"
+                                                                    : u8"giantsRemote · 控制模式 · Esc 释放输入");
         else showWorkbenchViewerTitle();
     };
     auto setWorkbenchScreenChoice = [&](bool choosing) {
@@ -577,7 +725,7 @@ void SdlInputHandler::handleMouseMotionEvent""")
         workbenchPickHintUntil = {};
         if (choosing) {
             setWorkbenchControl(false);
-            SDL_SetWindowTitle(m_Window, u8"JavaRemote · 观看模式 · 点击显示器 · Esc 取消");
+            SDL_SetWindowTitle(m_Window, u8"giantsRemote · 观看模式 · 点击显示器 · Esc 取消");
         } else showWorkbenchViewerTitle();
     };
     auto pickWorkbenchScreen = [&](SDL_Point point) {
@@ -595,7 +743,7 @@ void SdlInputHandler::handleMouseMotionEvent""")
         if (LiSendJavaRemoteCanvasPick(x, y) == 0) {
             setWorkbenchScreenChoice(false);
             workbenchPickHintUntil = now + std::chrono::milliseconds(2500);
-            SDL_SetWindowTitle(m_Window, u8"JavaRemote · 观看模式 · 正在切换显示器…");
+            SDL_SetWindowTitle(m_Window, u8"giantsRemote · 观看模式 · 正在切换显示器…");
         } else {
             m_WorkbenchCanvasPickReconnectUntil.store({});
         }
@@ -609,7 +757,19 @@ void SdlInputHandler::handleMouseMotionEvent""")
         if (SDL_GetWindowWMInfo(m_Window, &info)) workbenchChannel.setNativeWindow(quint64(quintptr(info.info.win.window)));
     }
 #endif
+#ifdef Q_OS_WIN
+    std::unique_ptr<void, decltype(&CloseHandle)> workbenchOwner(
+        sharedViewer ? OpenProcess(SYNCHRONIZE, FALSE, DWORD(qEnvironmentVariableIntValue("JRC_WORKBENCH_OWNER_PID"))) : nullptr, CloseHandle);
+#endif
     Uint64 workbenchTelemetryAt = 0;
+    const bool workbenchLiveRate = sharedViewer && LiJavaRemoteRateSupported();
+    if (workbenchLiveRate) workbenchChannel.setRateLimit(m_StreamConfig.bitrate);
+    StreamPolicy::LiveRate workbenchRate(workbenchLiveRate && qEnvironmentVariableIntValue("JRC_WORKBENCH_ADAPTIVE") == 1);
+#ifdef JRC_WORKBENCH_VERIFICATION
+    const bool workbenchLoopback = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK") &&
+        m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989");
+    const Uint64 fixtureStart = SDL_GetTicks64();
+#endif
     if(sharedViewer) {
         // A hidden decoder window still needs one initialization event; parent views own all presentation and input.
         SDL_Event shown{};shown.type=SDL_WINDOWEVENT;shown.window.windowID=SDL_GetWindowID(m_Window);shown.window.event=SDL_WINDOWEVENT_SHOWN;
@@ -654,7 +814,7 @@ void SdlInputHandler::handleMouseMotionEvent""")
             } else if (workbenchChoosingScreen || std::chrono::steady_clock::now() < workbenchPickHintUntil) {
                 // Picking a display keeps all remote input paused.
             } else if (event.key.keysym.scancode == SDL_SCANCODE_F7 && (LiGetHostFeatureFlags() & 0x40000000u)) {
-                if (event.type == SDL_KEYDOWN && !event.key.repeat && m_WorkbenchMediaRendered.load()
+                if (workbenchControl && event.type == SDL_KEYDOWN && !event.key.repeat && m_WorkbenchMediaRendered.load()
                         && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS)) {
                     LiSendJavaRemotePrivacyRequest(!(event.key.keysym.mod & KMOD_SHIFT));
                 }
@@ -700,12 +860,16 @@ void SdlInputHandler::handleMouseMotionEvent""")
     SDL_Event event;
     for (;;) {
         if (managedViewer) {
+#ifdef Q_OS_WIN
+            if (sharedViewer && (!workbenchOwner || WaitForSingleObject(workbenchOwner.get(), 0) != WAIT_TIMEOUT))
+                goto DispatchDeferredCleanup;
+#endif
             const auto command = workbenchChannel.take();
             if (command & WorkbenchChannel::Close) goto DispatchDeferredCleanup;
             if (command & WorkbenchChannel::Watch) setWorkbenchControl(false);
             if (command & WorkbenchChannel::Control) setWorkbenchControl(true);
-            if (command & WorkbenchChannel::PrivacyOn) LiSendJavaRemotePrivacyRequest(1);
-            if (command & WorkbenchChannel::PrivacyOff) LiSendJavaRemotePrivacyRequest(0);
+            if (workbenchControl && (command & WorkbenchChannel::PrivacyOn)) LiSendJavaRemotePrivacyRequest(1);
+            if (workbenchControl && (command & WorkbenchChannel::PrivacyOff)) LiSendJavaRemotePrivacyRequest(0);
             WorkbenchChannel::Input input;
             while(workbenchChannel.takeInput(input))sharedInput.accept(input,workbenchControl && m_WorkbenchMediaRendered.load());
             if (command & WorkbenchChannel::Minimize) SDL_MinimizeWindow(m_Window);
@@ -718,12 +882,31 @@ void SdlInputHandler::handleMouseMotionEvent""")
                                      m_WorkbenchHostDisplaySwitched.load(), 1);
             if (SDL_GetTicks64() - workbenchTelemetryAt >= 250) {
                 workbenchTelemetryAt = SDL_GetTicks64();
+                // The initial message can arrive before the host has entered RUNNING.
+                if (workbenchControl && workbenchTelemetryAt - workbenchModeAt >= 3000) {
+                    LiSendJavaRemoteMode(1);
+                    workbenchModeAt = workbenchTelemetryAt;
+                }
                 uint32_t rtt = 0, jitter = 0;
                 const bool measured = LiGetEstimatedRttInfo(&rtt, &jitter);
                 RTP_VIDEO_STATS statistics{};
                 LiGetRTPVideoStats(&statistics);
                 workbenchChannel.telemetry(measured ? int(rtt) : -1, measured ? int(jitter) : -1,
                                            statistics.packetCountVideo, statistics.packetCountFecFailed);
+                auto report = LiJavaRemoteLossReport();
+#ifdef JRC_WORKBENCH_VERIFICATION
+                // Drive the real control path with one simulated bad interval, then healthy intervals.
+                if (workbenchLoopback) {
+                    const auto interval = uint32_t((workbenchTelemetryAt - fixtureStart) / 3000);
+                    report = (interval << 8) | (interval == 3 ? 12 : 0);
+                }
+#endif
+                if (workbenchLiveRate) {
+                    const int next = workbenchRate.update(workbenchTelemetryAt, workbenchChannel.takeRate(), report,
+                        measured ? int(rtt) : -1, measured ? int(jitter) : -1);
+                    if (next && LiSendJavaRemoteRate(uint16_t(next)) == 0) workbenchRate.markSent(workbenchTelemetryAt);
+                }
+                workbenchChannel.rateTelemetry(workbenchRate.automatic(), report ? int(report & 255) : -1, workbenchRate.ratio());
             }
         }
         if (workbenchPickHintUntil.time_since_epoch().count() &&
@@ -840,6 +1023,12 @@ void SdlInputHandler::handleMouseMotionEvent""")
     if not qsb.is_file():
         raise SystemExit("Qt 6.12 MSVC Shader Tools (qsb.exe) are required for the workbench glass material.")
     shutil.copytree(INTEGRATION / "ui", workbench, dirs_exist_ok=True)
+    # Keep the two native clients on exactly the same, portable rate controller.
+    shutil.copyfile(INTEGRATION.parent / "moonlight-ipad/JavaRemoteStreamRate.inc",
+                    workbench / "JavaRemoteStreamRate.inc")
+    policy = workbench / "StreamPolicy.hpp"
+    policy.write_text(policy.read_text(encoding="utf-8").replace(
+        '"../../moonlight-ipad/JavaRemoteStreamRate.inc"', '"JavaRemoteStreamRate.inc"'), encoding="utf-8", newline="\n")
     shutil.copyfile(ROOT / "packaging/assets/app-icon.png", workbench / "app-icon.png")
     shutil.copyfile(ROOT / "packaging/assets/JavaRemote.ico", workbench / "JavaRemote.ico")
     if options.verify:

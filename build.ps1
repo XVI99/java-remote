@@ -2,7 +2,7 @@ param([switch]$WithNetwork)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $classes = Join-Path $root 'build\classes'
-$dist = Join-Path $root 'dist'
+$dist = Join-Path $root 'build\legacy'
 New-Item -ItemType Directory -Force $classes,$dist | Out-Null
 $sources = @(Get-ChildItem (Join-Path $root 'src\main\java\localremote') -Filter '*.java' | ForEach-Object FullName)
 $jna = Join-Path $root 'lib\jna-5.17.0.jar'

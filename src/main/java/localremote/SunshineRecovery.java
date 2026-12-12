@@ -53,9 +53,9 @@ final class SunshineRecovery {
             Path runtime = localDirectory(Path.of(System.getProperty("java.home")));
             Path root = runtime.getParent();
             if (root == null || !runtime.getFileName().toString().equalsIgnoreCase("runtime")) {
-                throw new IOException("该操作需要从 JavaRemote 便携应用启动。");
+                throw new IOException("该操作需要从 giantsRemote 便携应用启动。");
             }
-            Path launcher = root.resolve("JavaRemote.exe");
+            Path launcher = root.resolve("giantsRemote.exe");
             Path javaw = runtime.resolve("bin/javaw.exe");
             Path jar = root.resolve("app/java-remote-desktop.jar");
             for (Path file : List.of(launcher, javaw, jar)) regularFile(file);
@@ -64,7 +64,7 @@ final class SunshineRecovery {
 
         String fingerprint() throws IOException {
             StringBuilder result = new StringBuilder();
-            for (Path file : List.of(launcher, jar, javaw, jar.resolveSibling("JavaRemote.cfg"),
+            for (Path file : List.of(launcher, jar, javaw, jar.resolveSibling("giantsRemote.cfg"),
                     jar.resolveSibling("jna-5.17.0.jar"))) {
                 result.append(SunshineManagedProfile.digest(file));
             }
@@ -74,7 +74,7 @@ final class SunshineRecovery {
         void requireMainProcess() throws IOException {
             String command = ProcessHandle.current().info().command().orElse("");
             if (command.isEmpty() || !Path.of(command).toRealPath().equals(launcher)) {
-                throw new IOException("该操作只能由当前便携版 JavaRemote 主程序授权。");
+                throw new IOException("该操作只能由当前便携版 giantsRemote 主程序授权。");
             }
         }
     }
@@ -603,7 +603,7 @@ final class SunshineRecovery {
 
     static Owner currentOwner() throws IOException {
         try (WatchedProcess process = open(ProcessHandle.current().pid())) {
-            if (process == null) throw new IOException("无法取得当前 JavaRemote 进程句柄。");
+            if (process == null) throw new IOException("无法取得当前 giantsRemote 进程句柄。");
             return process.identity();
         }
     }

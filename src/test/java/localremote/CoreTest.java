@@ -94,7 +94,7 @@ public final class CoreTest {
         var time=new java.util.concurrent.atomic.AtomicLong();
         var relay=new WebRtcCheck(time::get);
         String sdp="v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\n"
-                +"a=candidate:1 1 udp 1 100.80.0.7 54000 typ host\r\n";
+                +"a=candidate:1 1 udp 1 100.64.9.8 54000 typ host\r\n";
         Map<String,Object> open=Map.of("op","open","sdp",sdp);
         var first=relay.route(open);
         check(first.status()==201&&((String)first.body().get("code")).matches("[0-9]{6}"),"synthetic pairing issues six digits");

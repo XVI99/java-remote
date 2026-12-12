@@ -9,7 +9,7 @@ const { createContext, runInContext } = require('node:vm');
 
 const web = join(__dirname, '../src/main/resources/web');
 const [html, css, app, script] = ['index.html', 'style.css', 'app.js', 'desktop-video.js'].map(name => readFileSync(join(web, name), 'utf8'));
-const HOST = '100.75.81.4', TOKEN = 'LOCAL_ONLY_MOCK';
+const HOST = '100.64.9.5', TOKEN = 'LOCAL_ONLY_MOCK';
 const KEY = 'A'.repeat(31) + '_';
 const WIDTH = 2560, HEIGHT = 1440, SIZE = [1280, 720];
 const API = '/api/desktop-video';
@@ -28,7 +28,7 @@ const offerSdp = sdp('recvonly', '102 106 107 96', [
   'a=rtpmap:102 H264/90000', `a=fmtp:102 ${BASELINE('1f')}`, 'a=rtcp-fb:102 nack pli',
   'a=rtpmap:106 H264/90000', `a=fmtp:106 ${BASELINE('28')}`, 'a=rtpmap:107 H264/90000',
   'a=fmtp:107 packetization-mode=1;profile-level-id=640c28', 'a=rtpmap:96 VP8/90000', 'a=rtcp-fb:96 nack',
-  addr('1', 'ipad.local'), addr('2', '100.75.81.19'), 'a=end-of-candidates', 'a=rtcp:9 IN IP4 203.0.113.15'
+  addr('1', 'ipad.local'), addr('2', '100.64.9.4'), 'a=end-of-candidates', 'a=rtcp:9 IN IP4 203.0.113.15'
 ]);
 const answerSdp = (attributes = [addr('7', HOST)], level = '1f') => sdp('sendonly', '102', [
   'a=rtpmap:102 H264/90000', `a=fmtp:102 ${BASELINE(level)}`, ...attributes
@@ -250,7 +250,7 @@ test('PNG is default; HD needs the authenticated private capability, compositor 
 test('same-session safe SDP, actual presented counts, geometry, media input and native-only frame pumping', async () => {
   const allowed = addr('7', HOST);
   const p = setup({ answer: answerSdp([
-    allowed + ' raddr 203.0.113.60 rport 9 generation 0', allowed, addr('8', '100.75.81.5'), addr('9', 'abc.local'),
+    allowed + ' raddr 203.0.113.60 rport 9 generation 0', allowed, addr('8', '100.64.9.7'), addr('9', 'abc.local'),
     addr('10', HOST, 49303, 'tcp'), addr('11', HOST, 49304, 'udp', 'srflx'), addr('12', HOST, 49305, 'udp', 'host', 2),
     'a=remote-candidates:1 203.0.113.66 4451', 'a=rtcp:9 IN IP4 203.0.113.66', 'a=end-of-candidates'
   ]) });
@@ -411,7 +411,7 @@ test('late start closes against its original cookie lease after hidden/disconnec
 
 test('unsafe answers, mismatched generations, disconnected media and stalls fall back with safe diagnostics', async () => {
   for (const [name, configure, begin, pattern] of [
-    ['different host', p => { p.answer = answerSdp([addr('4', '100.75.81.5')]); }, 'enable', /UDP 候选/],
+    ['different host', p => { p.answer = answerSdp([addr('4', '100.64.9.7')]); }, 'enable', /UDP 候选/],
     ['answer level exceeds offered PT', p => { p.answer = answerSdp([addr('4', HOST)], '28'); }, 'enable', /单路 H\.264/],
     ['poll generation mismatch', p => { p.onPoll = () => p.pollReply({ displayGeneration: 9 }); }, 'enable', /显示器已更新/],
     ['disconnect', p => { p.onPoll = () => p.pollReply({ state: 'disconnected', reason: KEY }); }, 'enable', /媒体连接中断/],

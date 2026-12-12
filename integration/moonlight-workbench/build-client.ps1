@@ -1,17 +1,35 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$VcVars = 'D:\DevTools\VS2022BuildTools\VC\Auxiliary\Build\vcvars64.bat',
-    [string]$MsvcRedist = 'D:\DevTools\VS2022BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT',
+    [string]$VcVars = $env:JRC_VCVARS,
+    [string]$MsvcRedist = $env:JRC_MSVC_REDIST,
     [switch]$Verification
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$shadow = Join-Path $root $(if ($Verification) { 'tools/moonlight-workbench-build' } else { 'tools/moonlight-workbench-release-build' })
+$shadow = Join-Path $root $(if ($Verification) { 'tools/moonlight-workbench-clean-qa' } else { 'tools/moonlight-workbench-clean-release' })
 $source = Join-Path $root 'tools/moonlight-qt-build-src'
 $qt = Join-Path $root 'tools/qt-msvc/sdk/bin'
+if (-not $VcVars) {
+    $vsRoot = $env:VSINSTALLDIR
+    if (-not $vsRoot -and $env:JRC_TOOLS_DIR) { $vsRoot = Join-Path $env:JRC_TOOLS_DIR 'VS2022BuildTools' }
+    if (-not $vsRoot) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (Test-Path -LiteralPath $vswhere) {
+            $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        }
+    }
+    if (-not $vsRoot) { throw 'Set JRC_VCVARS or provide -VcVars.' }
+    $VcVars = Join-Path $vsRoot 'VC\Auxiliary\Build\vcvars64.bat'
+}
 $vcEnvironment = (Resolve-Path -LiteralPath $VcVars).Path
+if (-not $MsvcRedist) {
+    $vcHome = [IO.Path]::GetFullPath((Join-Path (Split-Path $vcEnvironment) '..\..'))
+    $MsvcRedist = Get-ChildItem -Path (Join-Path $vcHome 'Redist\MSVC\*\x64\Microsoft.VC14*.CRT') -Directory |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $MsvcRedist) { throw 'Set JRC_MSVC_REDIST or provide -MsvcRedist.' }
 $runtime = (Resolve-Path -LiteralPath $MsvcRedist).Path
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $destination) { throw 'Choose a new output directory.' }
@@ -34,7 +52,8 @@ setlocal
 call "$vcEnvironment"
 if errorlevel 1 exit /b 1
 set "PATH=$qt;%PATH%"
-set "CL=/utf-8 /FS"
+set "CL=/utf-8 /FS /experimental:deterministic /pathmap:"$root=.""
+set "_LINK_=/PDBALTPATH:giantsRemoteClient.pdb"
 cd /d "$shadow"
 "$qt\qmake.exe" "$project" "CONFIG+=release" "CONFIG-=debug_and_release"
 if errorlevel 1 exit /b 1
@@ -53,19 +72,19 @@ try {
 }
 
 [IO.Directory]::CreateDirectory($destination) | Out-Null
-Copy-Item -LiteralPath (Join-Path $shadow 'app/release/JavaRemoteClient.exe') -Destination $destination
+Copy-Item -LiteralPath (Join-Path $shadow 'app/release/giantsRemoteClient.exe') -Destination $destination
 Copy-Item -LiteralPath (Join-Path $shadow 'AntiHooking/release/AntiHooking.dll') -Destination $destination
 $libs = Get-ChildItem -LiteralPath (Join-Path $source 'libs/windows/lib/x64') -File -Filter '*.dll'
 foreach ($lib in $libs) { Copy-Item -LiteralPath $lib.FullName -Destination $destination }
 $crt = Get-ChildItem -LiteralPath $runtime -File -Filter '*.dll'
 foreach ($lib in $crt) { Copy-Item -LiteralPath $lib.FullName -Destination $destination }
 Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $destination 'LICENSE-Moonlight.txt')
-$exe = Join-Path $destination 'JavaRemoteClient.exe'
+$exe = Join-Path $destination 'giantsRemoteClient.exe'
 & (Join-Path $qt 'windeployqt.exe') --verbose 0 --release --no-compiler-runtime --no-ffmpeg --qmldir (Join-Path $source 'app/workbench') --qmldir (Join-Path $source 'app/gui') $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed.' }
 if (-not $Verification) {
     $binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
-    if ($binaryText.Contains('JRC_WORKBENCH_VERIFY_WINDOWS') -or $binaryText.Contains('JRC_WORKBENCH_VERIFY_REAL_HELPER')) {
+    if ($binaryText.Contains('JRC_WORKBENCH_VERIFY_')) {
         throw '正式工作台含有验证入口；请使用隔离的干净构建目录。'
     }
 }

@@ -15,8 +15,8 @@ import java.util.function.BooleanSupplier;
 
 /** In-memory protocol, recovery and bitrate tests. No desktop, socket, subprocess or user input. */
 public final class DesktopVideoSessionTest {
-    private static final String BIND="100.87.171.6";
-    private static final InetAddress PEER=ip(100,120,191,6),SIBLING=ip(100,101,1,8);
+    private static final String BIND="100.64.9.9";
+    private static final InetAddress PEER=ip(100,64,9,11),SIBLING=ip(100,64,9,12);
     private static final DisplayCatalog.Source LEFT=new DisplayCatalog.Source("display-2",-2560,0,2560,1600,144,144,false,
             new DisplayCatalog.CaptureIdentity(0x10035,"\\\\.\\DISPLAY2"));
     private static final String OFFER=sdp("recvonly","actpass");
@@ -43,7 +43,7 @@ public final class DesktopVideoSessionTest {
                 throw new IOException("lost exact source/profile binding");return child;
         })){
             check(m.start(ip(127,0,0,1),2,LEFT,OFFER).status()==404,"no loopback desktop admission");
-            check(m.start(ip(100,87,171,6),2,LEFT,OFFER).status()==404,"no same-host desktop admission");
+            check(m.start(InetAddress.getByName(BIND),2,LEFT,OFFER).status()==404,"no same-host desktop admission");
             check(m.start(PEER,2,null,OFFER).status()==412&&m.start(PEER,0,LEFT,OFFER).status()==412,"verified tagged desktop required");
             String key=key(m.start(PEER,42,LEFT,OFFER+"a=candidate:1 1 udp 2100000000 192.0.2.42 53001 typ host\r\n"));
             await(()->child.commands().equals("OFFER "+OFFER.length()+"\n"+OFFER),"sanitized offer framing");

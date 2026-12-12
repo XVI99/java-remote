@@ -146,6 +146,10 @@ def main():
         (BASE / "patches" / "0013-canvas-point-selection.patch", "4c7a2009098b9d5d4cea54455ed450e5b7e6f3e6b5d309a0b88b7ba4684618e6"),
         (BASE / "patches" / "0014-pace-fixed-physical-display.patch", "1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"),
         (BASE / "patches" / "0015-reconnect-after-display-switch.patch", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+        (BASE / "patches" / "0016-desktop-services.patch", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
+        (BASE / "patches" / "0017-live-rate.patch", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"),
+        (BASE / "patches" / "0018-session-access.patch", "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"),
+        (BASE / "patches" / "0019-single-display-stream.patch", "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"),
     )
     for path, expected in subsequent:
         require(digest(path.read_bytes()) == expected, f"reviewed patch hash: {path.name}")
@@ -176,9 +180,9 @@ def main():
         baseline = dict(before)
         wix_path = "cmake/packaging/windows_wix.cmake"
         baseline[wix_path] = git(upstream, "show", f"{PIN}:{wix_path}").decode("utf-8")
-        for name in ("src/input.cpp", "src/input.h", "src/nvhttp.cpp", "src/platform/windows/display_base.cpp",
+        for name in ("src/input.cpp", "src/input.h", "src/nvhttp.h", "src/nvhttp.cpp", "src/platform/windows/display_base.cpp",
                      "src/platform/windows/display.h", "src/platform/windows/display_vram.cpp",
-                     "src/rtsp.cpp", "src/rtsp.h", "src/stream.cpp", "src/stream.h", "src/video.cpp"):
+                     "src/rtsp.cpp", "src/rtsp.h", "src/stream.cpp", "src/stream.h", "src/video.cpp", "src/video.h"):
             baseline[name] = git(upstream, "show", f"{PIN}:{name}").decode("utf-8")
         for name, source in baseline.items():
             target = tree / name
@@ -304,6 +308,20 @@ def main():
                 "only viewers that negotiated authenticated control and the reconnect extension get the switch notice")
         checks.append("negotiated display-switch notice is separate from ordinary shutdown")
 
+        nvhttp = (tree / "src/nvhttp.cpp").read_text(encoding="utf-8")
+        require("last_verified_client_cert" not in nvhttp and "identity(request)" in nvhttp and
+                "textScope" in nvhttp and "clipboardRevision" in nvhttp and
+                "rtsp_stream::desktop_scope(owner.cert) != access" in nvhttp,
+                "each text request is tied to the current TLS owner before and after reading")
+        require("desktop_access.controlling()" in stream_source and "jrc::session_access::command" in stream_source
+                and "session->adaptive.request" in stream_source, "control permissions and live encoder feedback")
+        checks.append("scoped desktop services and encrypted session mode")
+        require("jrcScreen" in nvhttp and "jrc::capture_canvas(key)" in nvhttp
+                and "screenKey" in (tree / "src/jrc_desktop_services.hpp").read_text(encoding="utf-8")
+                and "capture_canvas(selected_screen)" in (tree / "src/platform/windows/display_vram.cpp").read_text(encoding="utf-8"),
+                "screen selector is checked before launching and when opening the capture device")
+        checks.append("authenticated single-display capture")
+        patched_count = sum(1 for file in tree.rglob("*") if file.is_file() and ".git" not in file.relative_to(tree).parts)
         for path in reversed([patch, *(path for path, _ in subsequent)]):
             apply(path, "--reverse", "--check")
             apply(path, "--reverse")
@@ -313,12 +331,13 @@ def main():
         require(not (tree / "src/jrc_capture_lease.hpp").exists(), "capture lease header removed on reverse")
         require(not (tree / "src/jrc_privacy_intent.hpp").exists(), "managed privacy header removed on reverse")
         require(not (tree / "src/jrc_canvas_pick.hpp").exists(), "canvas point selection header removed on reverse")
+        require({x.relative_to(tree).as_posix() for x in tree.rglob("*") if x.is_file() and ".git" not in x.relative_to(tree).parts} == set(baseline), "all created files removed on reverse")
         for name, source in baseline.items():
             require((tree / name).read_bytes() == source.encode(), f"restored baseline bytes: {name}")
     require(git(upstream, "status", "--porcelain", "--untracked-files=no") == original_status, "mirror preserved")
     result = dict(status="static-source-validation-passed", sourceCommit=PIN,
-                  patchSha256=digest(patch_data), changedSourceFiles=len(baseline) + 6,
-                  checks=["pristine pinned mirror; replay and reverse of 0001–0015; deterministic 0001 reproduction", *checks],
+                  patchSha256=digest(patch_data), changedSourceFiles=patched_count,
+                  checks=["pristine pinned mirror; replay and reverse of 0001–0019; deterministic 0001 reproduction", *checks],
                   notPerformed=["Sunshine compilation", "Sunshine executable or --version/capabilities invocation", "capture/GPU/desktop/listener/stream tests", "service, driver, installer, firewall or global-setting actions"])
     if args.report:
         report = args.report.resolve()

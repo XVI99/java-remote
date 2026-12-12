@@ -29,7 +29,7 @@ HWND verificationHwnd(SDL_Window* window)
     if (!handle || !GetWindowThreadProcessId(handle, &owner) || owner != GetCurrentProcessId() ||
             !GetWindowTextW(handle, title, sizeof(title) / sizeof(title[0]))) return nullptr;
     const std::wstring_view name(title);
-    if (name.rfind(L"JavaRemote · 控制模式", 0) != 0 && name.rfind(L"JavaRemote · 观看模式", 0) != 0) return nullptr;
+    if (name.rfind(L"giantsRemote · 控制模式", 0) != 0 && name.rfind(L"giantsRemote · 观看模式", 0) != 0) return nullptr;
     return handle;
 }
 #endif
@@ -181,8 +181,8 @@ struct WorkbenchInputProbe::CanvasProbe {
             enqueueKey(window, SDL_SCANCODE_F6, false);
             enqueueButton(window, point, SDL_BUTTON_LEFT, true);
             enqueueButton(window, point, SDL_BUTTON_LEFT, false);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, target.gap ? "JavaRemote tested selection in the canvas gap"
-                                                               : "JavaRemote selected the secondary display in the canvas");
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, target.gap ? "giantsRemote tested selection in the canvas gap"
+                                                               : "giantsRemote selected the secondary display in the canvas");
             if (index == points.size()) stage = State::Done;
             else deadline = now + 3500;
             return;
@@ -202,7 +202,7 @@ struct WorkbenchInputProbe::CanvasProbe {
             return;
         }
         const auto finish = [&](const char* failure) {
-            if (failure) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote canvas verification stopped: %s", failure);
+            if (failure) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote canvas verification stopped: %s", failure);
             releaseVerificationKey();
             enqueueKey(window, SDL_SCANCODE_ESCAPE, true);
             stage = State::Done;
@@ -243,7 +243,7 @@ struct WorkbenchInputProbe::CanvasProbe {
             }
             if (index < points.size()) move();
             else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote verified native canvas pointer mapping%s",
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote verified native canvas pointer mapping%s",
                             points.back().gap ? " and rejected gap input" : "");
                 finish(nullptr);
             }
@@ -276,7 +276,7 @@ struct WorkbenchInputProbe::CanvasProbe {
                     return;
                 }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "JavaRemote observed held X2 and F13 on the desktop canvas from %ld,%ld at %ld,%ld",
+                            "giantsRemote observed held X2 and F13 on the desktop canvas from %ld,%ld at %ld,%ld",
                             previous.x, previous.y, last.x, last.y);
                 stage = State::Held;
                 deadline = now + 12'500;
@@ -291,7 +291,7 @@ struct WorkbenchInputProbe::CanvasProbe {
                 if (now >= deadline) finish("Windows did not observe the drag release");
                 return;
             }
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote completed a cross-display drag through SDL input");
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote completed a cross-display drag through SDL input");
             if (--remainingDrags == 0) {
                 finish(nullptr);
             } else {
@@ -460,7 +460,7 @@ void WorkbenchInputProbe::advance(SDL_Window* window, bool control, bool videoRe
             m_Stage=Stage::Finished;
         } else if (!m_KeyDown && (GetAsyncKeyState(VK_F13)&0x8000)) {
             m_KeyDown=true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,"JavaRemote observed a held F13 before switching displays");
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,"giantsRemote observed a held F13 before switching displays");
         }
         return;
     }
@@ -516,11 +516,11 @@ void WorkbenchInputProbe::advance(SDL_Window* window, bool control, bool videoRe
             enqueueKey(window, SDL_SCANCODE_F13, true);
             enqueueKey(window, SDL_SCANCODE_F13, false);
             if (m_MouseSent) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote testing the middle button inside its own verification window");
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote testing the middle button inside its own verification window");
                 enqueueButton(window, {width / 2, height / 2}, SDL_BUTTON_MIDDLE, true);
                 enqueueButton(window, {width / 2, height / 2}, SDL_BUTTON_MIDDLE, false);
             } else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote skipped mouse input because the pointer could not be confined to its verification window");
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote skipped mouse input because the pointer could not be confined to its verification window");
             }
         }
         m_Stage = Stage::AwaitingEcho;
@@ -535,8 +535,8 @@ void WorkbenchInputProbe::advance(SDL_Window* window, bool control, bool videoRe
     case Stage::Releasing:
         if (control) break;
         restorePointer();
-        if (m_KeyDown && m_KeyUp) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote verified loopback keyboard down/up and released input");
-        if (m_MouseDown && m_MouseUp) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "JavaRemote verified loopback mouse down/up and released input");
+        if (m_KeyDown && m_KeyUp) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote verified loopback keyboard down/up and released input");
+        if (m_MouseDown && m_MouseUp) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "giantsRemote verified loopback mouse down/up and released input");
         m_Stage = Stage::Finished;
         break;
     case Stage::Finished:

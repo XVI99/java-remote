@@ -7,6 +7,7 @@
 #include <QWindow>
 #include <QUuid>
 #include <QRectF>
+#include "StreamPolicy.hpp"
 #include <QGuiApplication>
 #include <QScreen>
 #include <QAbstractListModel>
@@ -63,18 +64,39 @@ class RemoteWorkspace:public QAbstractListModel{
     Q_PROPERTY(QVariantList groups READ groups NOTIFY groupsChanged)
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)
     Q_PROPERTY(QSizeF canvasSize READ canvasSize NOTIFY displaysChanged)
+    Q_PROPERTY(QString desiredScreen READ desiredScreen NOTIFY routeChanged)
 public:
-    explicit RemoteWorkspace(QObject* parent=nullptr):QAbstractListModel(parent){}
+    explicit RemoteWorkspace(QObject* parent=nullptr):QAbstractListModel(parent){
+        connect(this,&RemoteWorkspace::groupsChanged,this,&RemoteWorkspace::routeChanged);
+        connect(this,&RemoteWorkspace::displaysChanged,this,&RemoteWorkspace::routeChanged);
+        connect(this,&RemoteWorkspace::activeChanged,this,&RemoteWorkspace::routeChanged);
+    }
     int rowCount(const QModelIndex& parent={})const override{return parent.isValid()?0:windows.size();}
     QVariant data(const QModelIndex& index,int role)const override{return index.isValid()&&index.row()<windows.size()&&role==Qt::UserRole?QVariant::fromValue(windows.at(index.row())):QVariant{};}
     QHash<int,QByteArray> roleNames()const override{return {{Qt::UserRole,"displayGroup"}};}
     QVariantList groups()const{QVariantList result;for(auto* group:windows)result.append(QVariant::fromValue(group));return result;}
     bool active()const{return opened;}
     QSizeF canvasSize()const{return bounds.size();}
+    Q_INVOKABLE QString screenKey(const QString& id)const{
+        const int i=displayIds.indexOf(id);
+        return i>=0 && i<keys.size() ? keys.at(i) : QString();
+    }
+    Q_INVOKABLE QSizeF screenSize(const QString& id)const{
+        const int i=displayIds.indexOf(id);
+        if(i<0 || i>=displays.size()) return {};
+        const auto display=displays.at(i).toMap();
+        return QSizeF(display.value("width").toInt(),display.value("height").toInt());
+    }
+    QString desiredScreen()const{
+        if(!opened || windows.isEmpty() || displays.isEmpty()) return {};
+        if(windows.size()>1 || keys.isEmpty()) return QStringLiteral("all");
+        return screenKey(windows.first()->selected());
+    }
     Q_INVOKABLE void begin(bool control){
         if(!windows.isEmpty())return;
-        displays.clear();bounds={};emit displaysChanged();
+        displays.clear();displayIds.clear();keys.clear();bounds={};emit displaysChanged();
         auto* group=new DisplayGroup({QStringLiteral("desktop")},this);group->setControlMode(control);
+        connect(group,&DisplayGroup::selectedChanged,this,&RemoteWorkspace::routeChanged);
         beginInsertRows({},0,0);windows.append(group);endInsertRows();
         opened=true;emit groupsChanged();emit activeChanged();
     }
@@ -84,16 +106,13 @@ public:
     }
     Q_INVOKABLE void setDisplays(const QVariantList& incoming){
         if(incoming.isEmpty()||incoming==displays)return;
-        QStringList ids;QRectF nextBounds;
-        for(const auto& value:incoming){
-            const auto display=value.toMap();const auto id=display.value(QStringLiteral("id")).toString();
-            const QRectF rect(display.value(QStringLiteral("x")).toDouble(),display.value(QStringLiteral("y")).toDouble(),
-                              display.value(QStringLiteral("width")).toDouble(),display.value(QStringLiteral("height")).toDouble());
-            if(id.isEmpty()||!rect.isValid()||ids.contains(id))continue;
-            ids.append(id);nextBounds=nextBounds.isNull()?rect:nextBounds.united(rect);
-        }
-        if(ids.isEmpty())return;
-        displays=incoming;bounds=nextBounds;
+        const auto layout=StreamPolicy::displayLayout(QJsonArray::fromVariantList(incoming));
+        if(!layout.valid())return;
+        const auto& ids=layout.ids;
+        displays=incoming;
+        displayIds=ids;
+        keys=StreamPolicy::screenKeys(QJsonArray::fromVariantList(incoming));
+        bounds=layout.bounds;
         if(!windows.isEmpty()){
             QStringList represented;
             for(auto* group:windows){
@@ -132,6 +151,7 @@ public:
         if(source->screens().size()==1){if(source->window)source->window->setPosition(int(x)-40,int(y)-20);return;}
         auto remaining=source->screens();remaining.removeAll(screen);source->replace(remaining);
         auto* detached=new DisplayGroup({screen},this);detached->setControlMode(source->controlMode());
+        connect(detached,&DisplayGroup::selectedChanged,this,&RemoteWorkspace::routeChanged);
         detached->initialX=int(x)-40;detached->initialY=int(y)-20;
         const int row=windows.size();beginInsertRows({},row,row);windows.append(detached);endInsertRows();emit groupsChanged();
     }
@@ -145,14 +165,17 @@ public:
         for(const auto& value:displays){const auto screen=value.toMap().value(QStringLiteral("id")).toString();if(next.contains(screen))ordered.append(screen);}
         for(const auto& screen:next)if(!ordered.contains(screen))ordered.append(screen);
         receiver->replace(ordered);const int row=windows.indexOf(source);beginRemoveRows({},row,row);windows.removeAt(row);endRemoveRows();emit groupsChanged();source->deleteLater();
-        if(receiver->window){receiver->window->showNormal();receiver->window->raise();receiver->window->requestActivate();}
+        present(receiver->window);
     }
     Q_INVOKABLE void showActive(){
         if(windows.isEmpty())return;
         auto* group=windows.first();for(auto* value:windows)if(value->window&&value->window->isActive())group=value;
-        if(group->window){group->window->showNormal();group->window->raise();group->window->requestActivate();}
+        present(group->window);
     }
-    Q_INVOKABLE void minimizeAll(){for(auto* group:windows)if(group->window)group->window->showMinimized();}
+    Q_INVOKABLE void minimizeAll(){
+        for(auto* group:windows)if(group->window)
+            group->window->setWindowStates(group->window->windowStates() | Qt::WindowMinimized);
+    }
     Q_INVOKABLE bool allMinimized()const{
         if(windows.isEmpty())return false;
         for(auto* group:windows)if(!group->window||group->window->visibility()!=QWindow::Minimized)return false;
@@ -161,12 +184,21 @@ public:
 signals:
     void groupsChanged();
     void displaysChanged();
+    void routeChanged();
     void activeChanged();
     void lastWindowClosed();
 private:
+    static void present(QWindow* window){
+        if(!window)return;
+        // Bringing a viewer forward should preserve its fullscreen or maximized state.
+        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+        window->raise();
+        window->requestActivate();
+    }
     DisplayGroup* find(const QString& id)const{for(auto* group:windows)if(group->id()==id)return group;return nullptr;}
     QList<DisplayGroup*> windows;
     QVariantList displays;
+    QStringList displayIds,keys;
     QRectF bounds;
     bool opened=false;
 };

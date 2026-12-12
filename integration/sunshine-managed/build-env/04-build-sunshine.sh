@@ -4,14 +4,15 @@
 set -euo pipefail
 # The outer launcher exports MSYS2_ARG_CONV_EXCL='*' so Git-bash hands the script path to cmd.exe untouched.
 # Inside MSYS2 normal POSIX->Windows argument conversion must be active again, otherwise native tools receive
-# literal "/f/..." paths and resolve them against the current drive root (this once produced F:\f\remoteConnect\...).
+# literal POSIX paths resolved relative to the active Windows drive.
 unset MSYS2_ARG_CONV_EXCL MSYS2_ENV_CONV_EXCL
-ROOT=/f/remoteConnect/java-remote
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 SRC="$ROOT/tools/sunshine-build-src"
 BUILD="$ROOT/tools/sunshine-build"
 CPM_CACHE="$ROOT/tools/cpm-cache"
-NODE_DIR=/d/DevTools/node-v24.24.0-win-x64
-NODE_NPM=D:/DevTools/node-v24.24.0-win-x64/npm.cmd
+DEV="$(cygpath -u "${JRC_TOOLS_DIR:-$LOCALAPPDATA/giantsRemote-build}")"
+NODE_DIR="$DEV/node-v24.24.0-win-x64"
+NODE_NPM="$(cygpath -m "$NODE_DIR/npm.cmd")"
 # glad's GL loader generator needs a native Python. MSYS2's minimal PATH drops non-system Windows entries,
 # so accept an explicit hint or fall back to the first existing standard location (never installs anything).
 PYTHON_EXE="${JRC_PYTHON:-}"
@@ -21,10 +22,9 @@ done
 test -x "$PYTHON_EXE" || { echo "native python not found; set JRC_PYTHON"; exit 2; }
 "$PYTHON_EXE" --version
 PIN=3ced505895a5ed9304e46915d419c51670dc403a
-# Guard against the path-conversion class of mistake: the build tree must resolve to exactly this Windows path.
-test "$(cygpath -m "$BUILD")" = "F:/remoteConnect/java-remote/tools/sunshine-build" || { echo "unexpected build path: $(cygpath -m "$BUILD")"; exit 2; }
-test "$(cygpath -m "$SRC")" = "F:/remoteConnect/java-remote/tools/sunshine-build-src" || { echo "unexpected source path: $(cygpath -m "$SRC")"; exit 2; }
-
+# Resolve the canonical tree before using the build directory.
+test -n "$ROOT" && test "$ROOT" != "/" && test ! -L "$ROOT/tools" && test ! -L "$BUILD" && test ! -L "$SRC" || exit 2
+test -f "$ROOT/build-app.ps1" && test -f "$SRC/CMakeLists.txt" || exit 2
 echo "== environment =="; echo "MSYSTEM=$MSYSTEM MINGW_PREFIX=$MINGW_PREFIX"; nproc
 gcc --version | head -1; cmake --version | head -1; ninja --version
 export PATH="$NODE_DIR:$PATH"   # native Windows Node first; MSYS2's node package is intentionally not installed
@@ -42,26 +42,21 @@ grep -q '"refusesUnmanagedLaunch":true' "$SRC/src/main.cpp"
 grep -q '"stableDisplayTarget":true' "$SRC/src/main.cpp"
 grep -q '"directDisplayCanvas":true' "$SRC/src/main.cpp"
 grep -q '"displaySwitchReconnect":true' "$SRC/src/main.cpp"
-test "$(git -C "$SRC" status --porcelain --untracked-files=no | wc -l)" -eq 20
+test "$(git -C "$SRC" status --porcelain --untracked-files=no | wc -l)" -eq 22
+grep -q 'jrcScreen' "$SRC"/src/nvhttp.cpp
+grep -q 'capture_canvas(selected_screen)' "$SRC"/src/platform/windows/display_vram.cpp
 
-# Existing local proxy only (same detection as the toolchain step); npm and git both honour these variables.
-export http_proxy="" https_proxy=""
-for candidate in http://127.0.0.1:7890 http://127.0.0.1:7897; do
-  if curl --proxy "$candidate" --silent --fail --head --connect-timeout 5 --max-time 20 https://github.com/ >/dev/null 2>&1; then
-    export http_proxy="$candidate" https_proxy="$candidate"; break
-  fi
-done
-export npm_config_proxy="$https_proxy" npm_config_https_proxy="$https_proxy" npm_config_registry=https://registry.npmjs.org/
-export NO_PROXY="127.0.0.1,localhost"
-echo "proxy: ${https_proxy:-direct}"
-
+# Inherit any proxy already configured by the caller. Do not log addresses.
 export CPM_SOURCE_CACHE="$CPM_CACHE"
 mkdir -p "$BUILD" "$CPM_CACHE"
-rm -rf "$BUILD"/*      # clean configure every run; CPM downloads live in CPM_SOURCE_CACHE and are reused
+test "$(cd "$BUILD" && pwd -P)" = "$ROOT/tools/sunshine-build" || exit 2
+# Map compiler source locations before embedding them in assertions and exception messages.
+MAP_FLAGS="-ffile-prefix-map=\"$(cygpath -m "$ROOT")\"=. -ffile-prefix-map=\"$(cygpath -m /ucrt64)\"=toolchain"
 cd "$SRC"
 
 echo "== cmake configure =="
 cmake -B "$BUILD" -G Ninja -S . \
+  -DCMAKE_C_FLAGS="$MAP_FLAGS" -DCMAKE_CXX_FLAGS="$MAP_FLAGS" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_DOCS=OFF \
   -DBUILD_TESTS=OFF \

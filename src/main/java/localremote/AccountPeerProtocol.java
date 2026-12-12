@@ -12,6 +12,8 @@ import java.util.Map;
 /** Authenticates complete peer requests and responses; passwords never leave the machine. */
 final class AccountPeerProtocol {
     static final int PORT=17881, MAX_BODY=65536;
+    static final int FILE_CHUNK=1024*1024;
+    static int limit(String action){return "file".equals(action)?MAX_BODY+FILE_CHUNK:MAX_BODY;}
     private static final long WINDOW=30_000;
     private final UserAccount account;
     private final Clock clock;
@@ -24,7 +26,7 @@ final class AccountPeerProtocol {
         return request(address,action,body,Long.toString(clock.millis()));
     }
     Request request(String address,String action,byte[] body,String timestamp)throws IOException{
-        if(body.length>MAX_BODY)throw new IOException("设备信息过大。");
+        if(body.length>limit(action))throw new IOException("设备信息过大。");
         byte[] random=new byte[24];new SecureRandom().nextBytes(random);
         String nonce=Base64.getUrlEncoder().withoutPadding().encodeToString(random);
         return new Request(nonce,timestamp,hex(account.sign("peer-request-v1",content(address,action,nonce,timestamp,body))),body);
@@ -33,11 +35,11 @@ final class AccountPeerProtocol {
         if(request==null||request.timestamp()==null||request.nonce()==null||request.body()==null)return false;
         long now=clock.millis(),time;
         try{time=Long.parseLong(request.timestamp());}catch(NumberFormatException invalid){return false;}
-        if(time<now-WINDOW||time>now+WINDOW||request.body().length>MAX_BODY
+        if(time<now-WINDOW||time>now+WINDOW||request.body().length>limit(action)
                 ||!request.nonce().matches("[A-Za-z0-9_-]{32}")||!account.id().equals(accountId)
                 ||!account.verifies("peer-request-v1",content(address,action,request.nonce(),request.timestamp(),request.body()),unhex(request.proof())))return false;
         seen.values().removeIf(expiry->expiry<now);
-        if(seen.containsKey(request.nonce())||seen.size()>=4096)return false;
+        if(seen.containsKey(request.nonce())||seen.size()>=("file".equals(action)?32768:4096))return false;
         // A future timestamp remains replay-protected for its entire acceptance window.
         seen.put(request.nonce(),time+WINDOW);
         return true;
@@ -48,7 +50,7 @@ final class AccountPeerProtocol {
         long time;
         try{time=Long.parseLong(request.timestamp());}catch(NumberFormatException invalid){return false;}
         long now=clock.millis();
-        return time>=0&&(time<now-WINDOW||time>now+WINDOW)&&request.body().length<=MAX_BODY
+        return time>=0&&(time<now-WINDOW||time>now+WINDOW)&&request.body().length<=limit(action)
                 &&request.nonce().matches("[A-Za-z0-9_-]{32}")&&account.id().equals(accountId)
                 &&account.verifies("peer-request-v1",content(address,action,request.nonce(),request.timestamp(),request.body()),unhex(request.proof()));
     }
@@ -66,7 +68,7 @@ final class AccountPeerProtocol {
         return body.length<=MAX_BODY&&account.verifies("peer-response-v1",content(address,action,request.nonce(),request.proof(),body),unhex(proof));
     }
     private static byte[] content(String address,String action,String nonce,String timestamp,byte[] body)throws IOException{
-        if(!action.matches("sync|pair")||!address.matches("[0-9.]{7,15}"))throw new IOException("账号协议目标无效。");
+        if(!action.matches("sync|pair|file")||!address.matches("[0-9.]{7,15}"))throw new IOException("账号协议目标无效。");
         return (address+"\n"+action+"\n"+nonce+"\n"+timestamp+"\n"+UserAccount.hexHash(body)).getBytes(StandardCharsets.US_ASCII);
     }
     private static String hex(byte[] bytes){return HexFormat.of().formatHex(bytes);}

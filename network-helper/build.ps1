@@ -20,7 +20,7 @@ try {
         & $go mod verify
         if ($LASTEXITCODE -ne 0) { throw 'Go module cache verification failed' }
         if ($Test) { & $go test -mod=readonly -count=1 -v ./...; if ($LASTEXITCODE -ne 0) { throw 'Offline unit tests failed' } }
-        $target = Join-Path $workspace 'dist\network-helper.exe'
+        $target = Join-Path $workspace 'build\legacy\network-helper.exe'
         New-Item -ItemType Directory -Force (Split-Path $target -Parent) | Out-Null
         & $go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o $target .
         if ($LASTEXITCODE -ne 0) { throw 'Helper build failed' }

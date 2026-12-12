@@ -42,7 +42,7 @@
       case 404: return '测试码无效、已使用，或 Windows 不支持此自检。请从启动器重新生成测试码。';
       case 410: return '测试码或本轮自检已过期。请从 Windows 启动器重新生成。';
       case 429: return '尝试过于频繁，请稍等再试。';
-      default: return '未收到有效的自检响应。请确认 Windows 新版 JavaRemote 服务正在运行。';
+      default: return '未收到有效的自检响应。请确认 Windows 新版 giantsRemote 服务正在运行。';
     }
   }
 

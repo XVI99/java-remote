@@ -11,7 +11,7 @@ token='SYNTHETIC_TEST_ONLY_NOT_A_REAL_SECRET_2026'
 env=dict(os.environ,LOCALREMOTE_TOKEN=token)
 java=shutil.which('java');assert java
 app=os.environ.get('LOCALREMOTE_TEST_JAR')
-launch=['-cp', str(pathlib.Path(app).resolve()), 'localremote.RemoteServer'] if app else ['-jar', str(ROOT/'dist/java-remote.jar')]
+launch=['-cp', str(pathlib.Path(app).resolve()), 'localremote.RemoteServer'] if app else ['-jar', str(ROOT/'build/legacy/java-remote.jar')]
 log=ROOT/'build'/'http-smoke-stderr.log'
 proc=None
 baseline=None

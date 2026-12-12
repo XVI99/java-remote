@@ -18,6 +18,10 @@
 #   0013  resolve paired viewer picks against the current physical canvas.
 #   0014  pace fixed physical SDR output at its negotiated 60 FPS rate.
 #   0015  announce managed source switches on the negotiated encrypted control stream.
+#   0016  expose paired display, privacy and clipboard services.
+#   0017  retune the active encoder through encrypted feedback and report its target.
+#   0018  scope text and privacy to the active controlling session.
+#   0019  select a single validated display for an authenticated stream.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"      # java-remote
 SRC="$ROOT/tools/sunshine-build-src"
@@ -39,6 +43,9 @@ declare -A PATCH_SHA=(
   ["0013-canvas-point-selection.patch"]="4c7a2009098b9d5d4cea54455ed450e5b7e6f3e6b5d309a0b88b7ba4684618e6"
   ["0014-pace-fixed-physical-display.patch"]="1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"
   ["0015-reconnect-after-display-switch.patch"]="6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"
+  ["0019-single-display-stream.patch"]="8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"
+  ["0018-session-access.patch"]="d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"
+  ["0017-live-rate.patch"]="0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"
   ["0016-desktop-services.patch"]="9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"
 )
 ORDER=("0001-jrc-managed-mode.patch" "0002-build-skip-wix-without-dotnet-sdk.patch" "0003-fail-closed-launch.patch"
@@ -46,7 +53,10 @@ ORDER=("0001-jrc-managed-mode.patch" "0002-build-skip-wix-without-dotnet-sdk.pat
   "0007-physical-capture-lease.patch" "0008-managed-privacy-requests.patch" "0009-owned-virtual-display.patch"
   "0010-virtual-display-privacy.patch" "0011-retire-canvas-input.patch" "0012-canvas-control-heartbeat.patch"
   "0013-canvas-point-selection.patch" "0014-pace-fixed-physical-display.patch" "0015-reconnect-after-display-switch.patch"
-  "0016-desktop-services.patch")
+  "0016-desktop-services.patch"
+  "0017-live-rate.patch"
+  "0018-session-access.patch"
+  "0019-single-display-stream.patch")
 
 if [ -e "$SRC/.git" ]; then
   echo "source tree exists: $SRC"
@@ -101,7 +111,11 @@ echo "--- submodules ---"
 git submodule status --recursive
 echo "--- patched files ---"
 git status --porcelain --untracked-files=no
-test "$(git status --porcelain --untracked-files=no | wc -l)" -eq 19
+test "$(git status --porcelain --untracked-files=no | wc -l)" -eq 22
+grep -q 'jrcScreen' src/nvhttp.cpp
+grep -q 'capture_canvas(selected_screen)' src/platform/windows/display_vram.cpp
+test -f src/jrc_adaptive_rate.hpp
+grep -q 'jrc::session_rate' src/video.cpp
 test "$(git status --porcelain | grep -c '^?? src/jrc_launch_gate.hpp$')" -eq 1
 test "$(git status --porcelain | grep -c '^?? src/jrc_display_target.hpp$')" -eq 1
 test "$(git status --porcelain | grep -c '^?? src/platform/windows/jrc_canvas.h$')" -eq 1

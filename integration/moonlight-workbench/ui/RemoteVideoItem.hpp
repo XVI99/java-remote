@@ -1,5 +1,6 @@
 #pragma once
 #include "RemoteSession.hpp"
+#include "TransferBridge.hpp"
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QVideoSink>
@@ -18,6 +19,7 @@ class RemoteVideoItem:public QQuickItem {
     Q_PROPERTY(QRectF contentRect READ contentRect WRITE setContentRect NOTIFY contentRectChanged)
     Q_PROPERTY(bool controlling READ controlling WRITE setControlling NOTIFY changed)
     Q_PROPERTY(QRect sourceCrop READ sourceCrop NOTIFY frameGeometryChanged)
+    Q_PROPERTY(QRect videoRect READ videoRect NOTIFY frameGeometryChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameGeometryChanged)
 public:
     explicit RemoteVideoItem(QQuickItem* parent=nullptr):QQuickItem(parent){
@@ -40,6 +42,7 @@ public:
     void setContentRect(QRectF value){if(content==value)return;content=value;emit contentRectChanged();}
     bool controlling()const{return control;}
     QRect sourceCrop()const{return cropPixels;}
+    QRect videoRect()const{return sinkRect;}
     QSize frameSize()const{return pixels;}
     void setControlling(bool value){if(control==value)return;if(!value)release();control=value;emit changed();}
     Q_INVOKABLE void release(){if(owner&&ownsInput)owner->sendInput(WorkbenchChannel::ReleaseInput);ownsInput=false;}
@@ -50,6 +53,7 @@ signals:
     void toggleControlRequested();
     void closeRequested();
     void copyRequested();
+    void pasteFilesRequested();
     void privacyRequested(bool enabled);
 protected:
     void focusOutEvent(QFocusEvent* event)override{release();QQuickItem::focusOutEvent(event);}
@@ -74,8 +78,15 @@ private:
     void updateFrame(){
         const auto nextCrop=owner?owner->frames()->crop(area,canvas):QRect{};
         const auto nextSize=owner?owner->frames()->frameSize():QSize{};
-        if(nextCrop!=cropPixels||nextSize!=pixels){cropPixels=nextCrop;pixels=nextSize;emit frameGeometryChanged();}
-        if(sink)sink->setVideoFrame(owner?owner->frames()->videoFrame(area,canvas):QVideoFrame{});
+        const auto next=owner&&sink?owner->frames()->frameForOutput(nextCrop):QVideoFrame{};
+        // Keep absolute coordinates for pointer input and network statistics.
+        // Only VideoOutput sees the local, zero-based cropped buffer.
+        const auto nextRect=next.isValid() && next.size()!=nextCrop.size()
+            ? QRect(-nextCrop.topLeft(),next.size()) : QRect(QPoint(),nextCrop.size());
+        if(nextCrop!=cropPixels||nextSize!=pixels||nextRect!=sinkRect){
+            cropPixels=nextCrop;pixels=nextSize;sinkRect=nextRect;emit frameGeometryChanged();
+        }
+        if(sink&&(next.isValid()||sink->videoFrame().isValid()))sink->setVideoFrame(next);
     }
     bool position(QPointF point,bool clamp){
         if(!ready()||content.isEmpty()||(!clamp&&!content.contains(point)))return false;
@@ -86,12 +97,22 @@ private:
         ownsInput=true;owner->sendInput(WorkbenchChannel::Pointer,x,y,size.width(),size.height());return true;
     }
     void key(QKeyEvent* event,bool down){
-        if(event->key()==Qt::Key_F7){if(down&&!event->isAutoRepeat())emit privacyRequested(!(event->modifiers()&Qt::ShiftModifier));event->accept();return;}
+        if(event->key()==Qt::Key_F7){if(ready()&&down&&!event->isAutoRepeat())emit privacyRequested(!(event->modifiers()&Qt::ShiftModifier));event->accept();return;}
         if(event->key()==Qt::Key_F8){if(down&&!event->isAutoRepeat())emit toggleControlRequested();event->accept();return;}
         if(down&&event->key()==Qt::Key_Q&&(event->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::ShiftModifier))==(Qt::ControlModifier|Qt::AltModifier|Qt::ShiftModifier)){
             release();emit closeRequested();event->accept();return;
         }
+        // Consume both halves of a file paste even when Ctrl is released first.
+        // A held V must never enqueue additional copies or paste stale remote text.
+        if(event->key()==Qt::Key_V && pastedFiles && (!down || event->isAutoRepeat())){
+            if(!event->isAutoRepeat())pastedFiles=false;
+            event->accept();return;
+        }
         if(!ready()){event->ignore();return;}
+        if(down && !event->isAutoRepeat() && event->key()==Qt::Key_V){
+            pastedFiles=event->modifiers()==Qt::ControlModifier && TransferBridge::hasFileClipboard();
+            if(pastedFiles){event->accept();emit pasteFilesRequested();return;}
+        }
         int code=int(event->nativeVirtualKey());
         if(!code){
             const int key=event->key();if((key>=Qt::Key_A&&key<=Qt::Key_Z)||(key>=Qt::Key_0&&key<=Qt::Key_9))code=key;
@@ -115,7 +136,7 @@ private:
     QPointer<QVideoSink> sink;
     QRectF area{0,0,1,1},content;
     QSizeF canvas;
-    QRect cropPixels;
+    QRect cropPixels,sinkRect;
     QSize pixels;
-    bool control=true,ownsInput=false;
+    bool control=true,ownsInput=false,pastedFiles=false;
 };

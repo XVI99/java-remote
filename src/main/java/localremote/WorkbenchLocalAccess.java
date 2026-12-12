@@ -10,34 +10,33 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
 
 /** Local pipe owned by the workbench. Media and remote authorization stay in the existing backend. */
 final class WorkbenchLocalAccess {
-    private final SunshineBackend backend = new SunshineBackend();
-    private final SunshinePrivacy privacy = new SunshinePrivacy(backend);
-    private String message = "";
+    private final WorkbenchReceiver receiver;
+    private String message="";
     private TailscaleStatus.Result network;
-    private final Path application;
-    private final Path profiles;
-    private SunshineManagedProfile.Instance instance;
+    private CompletableFuture<TailscaleStatus.Result> detection;
+    private String accountScope;
     private final Path accountDirectory;
     private final SunshineSecretStore secrets=SunshineSecretStore.windows();
     private UserAccount account;
     private AccountDevices accountDevices;
-    private AccountPeers peers;
+    private volatile AccountPeers peers;
+    private FileTransfers transfers;
     private String deviceId;
+    private boolean starting;
     private Map<String,Object> readyPair=Map.of();
     private long nextNetworkCheck;
-    private long nextOnlineAttempt;
-    private SunshineAdminClient.PhysicalCapture accountPrivacyScope;
+    private long nextBindAttempt;
 
     private WorkbenchLocalAccess() throws IOException {
         Path image = SunshineRecovery.AppImage.locate().launcher().getParent();
-        application = Files.isDirectory(image.resolve("Sunshine")) ? image : image.getParent();
+        Path application = Files.isDirectory(image.resolve("Sunshine")) ? image : image.getParent();
         String local = System.getenv("LOCALAPPDATA");
         if (local == null || local.isBlank()) throw new IOException("无法读取本机用户数据目录。");
-        profiles = Path.of(local, "JavaRemote", "workbench-instances");
+        Path profiles = Path.of(local, "JavaRemote", "workbench-instances");
         Files.createDirectories(profiles);
         accountDirectory=profiles.getParent().resolve("account");
         Files.createDirectories(accountDirectory);SunshineManagedProfile.secureNew(accountDirectory);
@@ -48,6 +47,7 @@ final class WorkbenchLocalAccess {
         }
         deviceId=Files.readString(identity).strip();
         try{UUID.fromString(deviceId);}catch(IllegalArgumentException invalid){throw new IOException("本机设备记录无效。");}
+        receiver=new WorkbenchReceiver(application,profiles,accountDirectory);
     }
 
     static void run() {
@@ -60,32 +60,52 @@ final class WorkbenchLocalAccess {
 
     private void serve() throws Exception {
         try (var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
-            network = TailscaleStatus.detect();
+            detectNetwork();
             try{
                 account=UserAccount.remembered(accountDirectory,secrets);
-                if(account!=null){loadAccountDevices();autoOnline();}
-            }catch(Exception unavailable){message=unavailable instanceof IOException?unavailable.getMessage():"已登录，暂时无法上线，将自动重试。";}
-            reply(true);
+                if(account!=null)prepareAccount();
+            } catch(Exception unavailable) {
+                closeAccount(false);
+                message="登录记录或设备列表无法读取，请重新登录。";
+            }
+            replyAndStart();
             for (String line; (line = input.readLine()) != null;) {
-                if (line.length() > 16384) break;
+                if (line.length() > 65536) break;
                 try {
                     var request = Json.object(line);
+                    if ("transfer".equals(request.get("command"))) {
+                        var reply = transfers==null
+                                ? Map.of("transfer",true,"jobs",List.of(),"inbox","","error","请先登录。")
+                                : transfers.command(request);
+                        System.out.println(Json.stringify(reply));
+                        System.out.flush();
+                        continue;
+                    }
                     execute(request);
-                    reply(true);
+                    replyAndStart();
                 } catch (Exception failure) {
                     message = failure instanceof IOException ? failure.getMessage() : "操作未完成，请检查本机状态。";
                     reply(false);
                 }
             }
         } finally {
-            if(peers!=null)peers.close();
-            if(account!=null)account.close();
-            privacy.close();
-            if (backend.status().managedProcessAlive()) {
-                var stopped = backend.stop().get(8, TimeUnit.SECONDS);
-                if (stopped.managedProcessAlive()) backend.forceStop(approval()).get(5, TimeUnit.SECONDS);
-            }
-            backend.close();
+            try { closeAccount(false); }
+            finally { receiver.close(); }
+        }
+    }
+
+    private void closeAccount(boolean logout) {
+        var prior=account;
+        var previous=peers;
+        var jobs=transfers;
+        account=null; accountScope=null; peers=null; transfers=null; accountDevices=null;
+        starting=false; nextBindAttempt=0; readyPair=Map.of();
+        receiver.detach(logout);
+        try {
+            if (previous!=null) previous.close();
+        } finally {
+            try { if (jobs!=null) jobs.close(); }
+            finally { if(prior!=null) prior.close(); }
         }
     }
 
@@ -93,22 +113,8 @@ final class WorkbenchLocalAccess {
         String command = text(request,"command");
         switch (command) {
             case "status" -> {
+                detectNetwork();
                 autoOnline();
-                if (backend.status().managedProcessAlive()) {
-                    backend.probeManagement().get(4,TimeUnit.SECONDS);
-                    backend.probePhysicalCapture().get(2,TimeUnit.SECONDS);
-                    var pick = backend.canvasPick();
-                    if (pick != null) {
-                        var changed = SunshineDisplaySwitch.applyPick(backend,privacy,pick,null);
-                        if (changed != null) instance = changed.instance();
-                    }
-                    // The same-account certificate authorizes this session's privacy control.
-                    // A local emergency revoke does not silently reauthorize the same capture.
-                    var binding=backend.privacyBinding();
-                    if(account!=null&&peers!=null&&binding!=null&&!binding.scope().equals(accountPrivacyScope)&&privacy.authorize())
-                        accountPrivacyScope=binding.scope();
-                }
-                approveAccountPairings();
             }
             case "login" -> {
                 if(account!=null)throw new IOException("请先退出当前账号。");
@@ -116,19 +122,23 @@ final class WorkbenchLocalAccess {
                 char[] password=(raw instanceof String value?value:"").toCharArray();
                 try{
                     var candidate=UserAccount.fromPassword(text(request,"username"),password);
-                    try{candidate.remember(accountDirectory,secrets);}catch(Exception failed){candidate.close();throw failed;}
-                    account=candidate;loadAccountDevices();network=TailscaleStatus.detect();nextOnlineAttempt=0;autoOnline();
+                    account=candidate;
+                    try {
+                        prepareAccount();
+                        candidate.remember(accountDirectory,secrets);
+                    } catch(Exception failed) {
+                        closeAccount(false);
+                        throw failed;
+                    }
                 }finally{java.util.Arrays.fill(password,'\0');}
             }
             case "logout" -> {
-                if(peers!=null){peers.close();peers=null;}
-                SunshineDisplaySwitch.revokePrivacy(privacy);
-                if(backend.status().managedProcessAlive()){
-                    for(var client:backend.devices().get(4,TimeUnit.SECONDS).clients())backend.revoke(client.id()).get(5,TimeUnit.SECONDS);
-                    if(backend.stop().get(8,TimeUnit.SECONDS).managedProcessAlive())throw new IOException("正在停止本机连接，请稍后重试退出。");
-                }
-                Files.deleteIfExists(accountDirectory.resolve("account.dpapi"));
-                if(account!=null)account.close();account=null;accountDevices=null;instance=null;accountPrivacyScope=null;readyPair=Map.of();message="已退出账号";
+                // Do not interrupt a working account if its remembered login cannot be removed.
+                // Once removed, a slow or failing host shutdown must never log it back in.
+                try {Files.deleteIfExists(accountDirectory.resolve("account.dpapi"));}
+                catch (IOException failed) {throw new IOException("无法清除本机登录记录，尚未退出账号。");}
+                closeAccount(true);
+                message="已退出账号";
             }
             case "account-add" -> {
                 requireAccountPeers();peers.add(text(request,"address"));message="已验证并同步设备";
@@ -144,159 +154,122 @@ final class WorkbenchLocalAccess {
                 readyPair=Map.of("address",address,"pin",pin,"serverCertificate",target.certificate());
             }
             case "pair-consumed" -> readyPair=Map.of();
-            case "detect" -> network = TailscaleStatus.detect();
+            case "detect" -> {nextNetworkCheck=0;detectNetwork();}
             case "start" -> {if(account==null)throw new IOException("请先登录账号。");autoOnline();}
-            case "stop" -> {
-                SunshineDisplaySwitch.revokePrivacy(privacy);
-                if (backend.stop().get(8,TimeUnit.SECONDS).managedProcessAlive()) throw new IOException("仍在停止，请稍后重试。");
-                message = "本机访问已关闭";
+            case "stop","approve","decline","revoke","privacy-on","privacy-off" -> {
+                receiver.command(command,text(request,"id"),text(request,"pin"));
+                message="操作已提交，正在刷新状态。";
             }
-            case "approve" -> {
-                char[] pin = text(request,"pin").toCharArray();
-                try {
-                    backend.approvePairing(text(request,"id"),pin,"已配对设备").get(15,TimeUnit.SECONDS);
-                    message = "配对已确认";
-                } finally { java.util.Arrays.fill(pin,'\0'); }
-            }
-            case "decline" -> backend.declinePairing(text(request,"id")).get(5,TimeUnit.SECONDS);
-            case "revoke" -> backend.revoke(text(request,"id")).get(5,TimeUnit.SECONDS);
-            case "privacy-on" -> {
-                backend.probePhysicalCapture().get(3,TimeUnit.SECONDS);
-                if (!privacy.authorize()) throw new IOException("请先连接并开始观看，再授权本次防窥。");
-            }
-            case "privacy-off" -> privacy.revoke();
             default -> throw new IOException("无法识别本机操作。");
         }
     }
 
-    private void loadAccountDevices()throws IOException{
-        accountDevices=new AccountDevices(accountDirectory,account.scope(),deviceId,secrets);
+    private void prepareAccount() throws IOException {
+        accountScope=account.scope();
+        accountDevices=new AccountDevices(accountDirectory,accountScope,deviceId,secrets);
+        transfers=new FileTransfers(Path.of(System.getProperty("user.home"),"Downloads","JavaRemote"),
+                accountScope,()->peers,receiver::capturing);
+        starting=true;
+        message="正在检查 Tailscale…";
     }
-    private void requireAccountPeers()throws IOException{
-        if(account==null||peers==null||!backend.status().managementReady())throw new IOException("请先登录并确认 Tailscale 已连接、本机已上线。");
+
+    private void replyAndStart() throws Exception {
+        if (starting) {
+            starting=false;
+            detectNetwork();
+            try {autoOnline();}
+            catch (IOException unavailable) {message=unavailable.getMessage();}
+        }
+        reply(true);
     }
-    private void autoOnline()throws Exception{
-        if(account==null)return;
+
+    private void detectNetwork() {
         long now=System.currentTimeMillis();
-        if(now>=nextNetworkCheck){network=TailscaleStatus.detect();nextNetworkCheck=now+10_000;}
+        if (detection!=null && detection.isDone()) {
+            network=detection.getNow(null);
+            detection=null;
+            nextNetworkCheck=now+(network!=null && network.state()==TailscaleStatus.State.CONNECTED?10_000:3_000);
+        }
+        if (detection==null && (now>=nextNetworkCheck || nextNetworkCheck-now>10_000)) {
+            detection=CompletableFuture.supplyAsync(TailscaleStatus::detect)
+                    .exceptionally(unavailable->new TailscaleStatus.Result(TailscaleStatus.State.UNKNOWN,null));
+        }
+    }
+
+    private void requireAccountPeers()throws IOException {
+        if(account==null)throw new IOException("请先登录。");
+        if(peers==null){detectNetwork();autoOnline();}
+        if(peers==null)throw new IOException("正在等待 Tailscale 连接，请稍后重试。");
+    }
+    private void autoOnline()throws IOException {
+        if(account==null || accountDevices==null)return;
+        long now=System.currentTimeMillis();
         String address=network!=null&&network.state()==TailscaleStatus.State.CONNECTED?network.address():null;
-        if(address==null){
-            if(peers!=null){peers.close();peers=null;}
-            message="已登录，等待 Tailscale 连接";return;
+        if(peers!=null && !peers.address().equals(address)) {
+            receiver.detach(false);
+            var previous=peers;
+            peers=null;
+            previous.close();
+            nextBindAttempt=0;
+            readyPair=Map.of();
         }
-        if(instance!=null&&!instance.bindAddress().equals(address)){
-            if(peers!=null){peers.close();peers=null;}
-            if(backend.status().managedProcessAlive()&&backend.stop().get(8,TimeUnit.SECONDS).managedProcessAlive())
-                throw new IOException("正在更新 Tailscale 地址，稍后会自动重试。");
+        if (!AccountDevices.tailscale(address)) {
+            message=network==null?"正在检测 Tailscale…":"已登录，等待 Tailscale 连接";
+            return;
         }
-        if(!backend.status().managedProcessAlive()){
-            if(now<nextOnlineAttempt)return;nextOnlineAttempt=now+15_000;
-            start(address,"47989");
-        }
-        if(peers==null){
-            backend.probeManagement().get(4,TimeUnit.SECONDS);
-            if(!backend.status().managementReady())return;
-            Path scopeFile=instance.root().resolve("config/account-scope.txt");
-            if(!Files.isRegularFile(scopeFile)||!Files.readString(scopeFile).equals(account.scope())){
-                for(var client:backend.devices().get(4,TimeUnit.SECONDS).clients())backend.revoke(client.id()).get(5,TimeUnit.SECONDS);
-                Files.writeString(scopeFile,account.scope());SunshineManagedProfile.secureNew(scopeFile);
-            }
-            String name=System.getenv("COMPUTERNAME");if(name==null||name.isBlank())name="Windows";
-            var factory=java.security.cert.CertificateFactory.getInstance("X.509");
-            byte[] certificate;try(var input=Files.newInputStream(instance.certificate())){certificate=factory.generateCertificate(input).getEncoded();}
-            var self=new AccountDevices.Device(deviceId,name,address,instance.port(),UserAccount.hexHash(certificate),now);
-            peers=new AccountPeers(account,accountDevices,self);
-        }
-        peers.discover();message="已登录 · 本机在线";
-    }
-    private void approveAccountPairings()throws Exception{
-        if(peers==null||!backend.status().managementReady())return;
-        var pending=backend.devices().get(4,TimeUnit.SECONDS).pending();
-        for(var intent:peers.pending())for(var request:pending){
-            if(request.address().equals(intent.address())&&request.certificate().equals(intent.certificate())){
-                // Consume first: one authenticated intent can approve exactly one native request.
-                if(!peers.consumed(intent))continue;char[] pin=intent.pin().toCharArray();
-                try{backend.approvePairing(request.id(),pin,"账号设备").get(15,TimeUnit.SECONDS);}
-                finally{java.util.Arrays.fill(pin,'\0');}
-                break;
-            }
-        }
-    }
-
-    private void start(String address,String portText) throws Exception {
-        if (backend.status().managedProcessAlive()) throw new IOException("本机访问已开启。");
-        int port;
-        try { port = Integer.parseInt(portText); }
-        catch (NumberFormatException invalid) { throw new IOException("请输入有效端口。"); }
-        // Each credential set owns its own host identity and paired certificates.
-        var pointer = accountDirectory.resolve("profile-"+account.scope()+".txt");
-        if (instance == null && Files.isRegularFile(pointer)) {
-            String directory = Files.readString(pointer).strip();
-            if (!directory.matches("[a-f0-9-]{36}")) throw new IOException("本机访问记录无效。");
-            instance = SunshineManagedProfile.load(profiles.resolve(directory));
-        }
-        if (instance == null) {
-            var build = SunshineManagedProfile.inspectBuild(application.resolve("Sunshine/jrc-managed-build.json"));
-            var outputs = Win32DisplayTopology.inspect();
-            String target = SunshineManagedProfile.canvasSelection(outputs);
-            if (target.isEmpty()) target = outputs.stream().filter(output -> output.desktop().primary())
-                    .findFirst().orElseThrow(() -> new IOException("未找到可用显示器。")).targetPath();
-            String directory = UUID.randomUUID().toString();
-            instance = SunshineManagedProfile.stageWithDisplay(build,profiles.resolve(directory),build.manifestSha256(),
-                    address,port,SunshineSecretStore.windows(),target);
-            Files.writeString(pointer,directory,StandardCharsets.US_ASCII);
-        } else if (!instance.bindAddress().equals(address) || instance.port() != port) {
-            instance = SunshineManagedProfile.rebind(instance,address,port);
-        }
-        var bundled = SunshineManagedProfile.inspectBuild(application.resolve("Sunshine/jrc-managed-build.json"));
-        if (!instance.runtimeFiles().equals(bundled.files())) {
-            var upgraded = SunshineManagedProfile.upgrade(instance,bundled,profiles.resolve(UUID.randomUUID().toString()));
-            Path temporary = profiles.resolve(".current-" + UUID.randomUUID() + ".tmp");
+        if (peers==null || (!peers.receiving() && (now>=nextBindAttempt || nextBindAttempt-now>5_000))) {
+            String name=System.getenv("COMPUTERNAME");
+            if(name==null||name.isBlank())name="Windows";
+            // The v1 envelope requires a fingerprint even before a host exists.
+            // This identity is never used as a streaming certificate.
+            String id=UserAccount.hexHash(deviceId.getBytes(StandardCharsets.UTF_8));
+            var pending=new AccountDevices.Device(deviceId,name,address,47989,id,now,false,0,false,true);
             try {
-                Files.writeString(temporary,upgraded.root().getFileName().toString(),StandardCharsets.US_ASCII,
-                        java.nio.file.StandardOpenOption.CREATE_NEW);
-                Files.move(temporary,pointer,java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            } finally { Files.deleteIfExists(temporary); }
-            instance = upgraded;
+                var next=new AccountPeers(account,accountDevices,pending);
+                next.attach(transfers);
+                var previous=peers;
+                peers=next;
+                if(previous!=null)previous.close();
+            } catch(IOException occupied) {
+                if (peers==null) peers=AccountPeers.outgoing(account,accountDevices,
+                        new AccountDevices.Device(deviceId,name,address,47989,id,now,false,0,false,false));
+                nextBindAttempt=now+5_000;
+            }
         }
-        backend.configure(instance);
-        if (!backend.verifyIntegration(approval()).get(14,TimeUnit.SECONDS).integrationVerified()
-                || !backend.start(approval()).get(16,TimeUnit.SECONDS).managedProcessAlive()) {
-            throw new IOException("本机访问启动失败，请检查运行组件与地址。");
+        // Outgoing authentication never depends on the local capture service,
+        // the management endpoint, host certificate creation or a free listener.
+        peers.discover();
+        if (!peers.receiving()) {
+            message="本机接收端口暂不可用，仍可连接其他设备。请检查是否重复打开了工作台。";
+            return;
         }
-        message = "本机访问已开启，等待另一台设备连接";
-    }
-
-    private SunshineBackend.Approval approval() {
-        return new SunshineBackend.Approval(instance.id(),instance.executable().sha256(),true);
+        receiver.refresh(accountScope,peers,transfers);
+        message=receiver.view().message();
     }
 
     private void reply(boolean ok) throws Exception {
         var state = new LinkedHashMap<String,Object>();
-        var snapshot = backend.status();
+        var snapshot = receiver.view();
         state.put("ok",ok);
         state.put("loggedIn",account!=null);
         state.put("username",account==null?"":account.name());
         state.put("accountDevices",accountDevices==null?List.of():accountDevices.view(System.currentTimeMillis()));
         state.put("readyPair",readyPair);
-        state.put("online",account!=null&&peers!=null&&snapshot.managedProcessAlive()&&snapshot.managementReady());
-        state.put("running",snapshot.managedProcessAlive());
-        state.put("message",message);
-        state.put("network",network == null ? "状态未知" : network.label());
+        state.put("starting",account!=null && (network==null || snapshot.starting()));
+        state.put("outgoing",account!=null && peers!=null);
+        state.put("fileReady",peers!=null && peers.receiving());
+        state.put("online",peers!=null && peers.receiving() && snapshot.online());
+        state.put("running",snapshot.running());
+        state.put("message",account==null && !snapshot.message().isEmpty()?snapshot.message():message);
+        state.put("network",network == null ? "正在检测…" : network.label());
         state.put("suggestedAddress",network == null || network.address() == null ? "" : network.address());
-        state.put("address",instance == null ? "" : instance.bindAddress());
-        state.put("port",instance == null ? 47989 : instance.port());
-        state.put("privacy",privacy.view().message());
-        state.put("privacyAuthorized",privacy.view().canRevoke());
-        if (snapshot.managementReady() && snapshot.managedProcessAlive()) {
-            var devices = backend.devices().get(4,TimeUnit.SECONDS);
-            state.put("pending",devices.pending().stream().map(p -> Map.of("id",p.id(),"name",p.name())).toList());
-            state.put("paired",devices.clients().stream().map(p -> Map.of("id",p.id(),"name",p.name())).toList());
-        } else {
-            state.put("pending",List.of());
-            state.put("paired",List.of());
-        }
+        state.put("address",peers == null ? "" : peers.address());
+        state.put("port",snapshot.port());
+        var privacy=receiver.privacyView();
+        state.put("privacy",privacy.message());
+        state.put("privacyAuthorized",privacy.canRevoke());
+        state.put("pending",snapshot.pending());
+        state.put("paired",snapshot.paired());
         System.out.println(Json.stringify(state));
         System.out.flush();
     }

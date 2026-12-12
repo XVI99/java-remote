@@ -13,9 +13,29 @@ import java.util.UUID;
 
 /** Account-scoped device gossip. Only a directly authenticated peer can be marked online. */
 final class AccountDevices {
-    record Device(String id,String name,String address,int port,String certificate,long seen,boolean removed,long revision) {
-        Device(String id,String name,String address,int port,String certificate,long seen){this(id,name,address,port,certificate,seen,false,0);}
-        Map<String,Object> json(){return Map.of("id",id,"name",name,"address",address,"port",port,"certificate",certificate,"seen",seen,"removed",removed,"revision",revision);}
+    static final int LIMIT = 96;
+    private static final long ONLINE_MILLIS = 25_000;
+    // Keep up to a second page of deletion records. They do not take space
+    // from live devices, and remain available to peers returning from offline.
+    record Device(String id, String name, String address, int port, String certificate,
+                  long seen, boolean removed, long revision, boolean host, boolean files) {
+        Device(String id,String name,String address,int port,String certificate,long seen) {
+            this(id,name,address,port,certificate,seen,false,0,true,true);
+        }
+        Device(String id,String name,String address,int port,String certificate,long seen,boolean removed,long revision) {
+            this(id,name,address,port,certificate,seen,removed,revision,true,true);
+        }
+        Device updated(long time, boolean deleted, long version) {
+            return new Device(id,name,address,port,certificate,time,deleted,version,host,files);
+        }
+        boolean sameEndpoint(Device other) {
+            return other != null && other.address.equals(address) && other.port == port &&
+                    other.certificate.equals(certificate) && other.files == files && other.host == host;
+        }
+        Map<String,Object> json() {
+            return Map.of("id",id,"name",name,"address",address,"port",port,"certificate",certificate,
+                    "seen",seen,"removed",removed,"revision",revision,"host",host,"files",files);
+        }
     }
     private final Map<String,Device> devices=new LinkedHashMap<>();
     private final Map<String,Long> verified=new LinkedHashMap<>();
@@ -27,9 +47,9 @@ final class AccountDevices {
     AccountDevices(Path root,String accountId,String self,SunshineSecretStore secrets)throws IOException{
         this.file=root.resolve("devices-"+accountId+".dpapi");this.binding="JRC-Devices-"+accountId;this.self=self;this.secrets=secrets;
         if(Files.exists(file)){
-            if(!Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)||Files.size(file)>65536)throw new IOException("设备列表记录无效。");
+            if(!Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)||Files.size(file)>196608)throw new IOException("设备列表记录无效。");
             byte[] plain=secrets.unprotect(Files.readAllBytes(file),binding);
-            try{merge(Json.parse(new String(plain,StandardCharsets.UTF_8)),System.currentTimeMillis());}
+            try{merge(Json.parse(new String(plain,StandardCharsets.UTF_8)),System.currentTimeMillis(),2*LIMIT);}
             finally{java.util.Arrays.fill(plain,(byte)0);}
         }
     }
@@ -47,44 +67,124 @@ final class AccountDevices {
         try{UUID.fromString(id);}catch(IllegalArgumentException invalid){throw new IOException("账号设备标识无效。");}
         // Gossip timestamps order signed account records; they do not establish liveness.
         // Computers may have different wall clocks. Only direct() sets local online time.
+        for (String field : List.of("removed","host","files")) {
+            if (row.containsKey(field) && !(row.get(field) instanceof Boolean))
+                throw new IOException("设备能力信息无效。");
+        }
+        if (row.containsKey("revision") && !(row.get("revision") instanceof Long))
+            throw new IOException("设备列表版本无效。");
         long revision=row.get("revision") instanceof Long version?version:0;
         if(revision<0||revision>=Long.MAX_VALUE-1)throw new IOException("设备列表版本无效。");
-        return new Device(id,name,address,port.intValue(),certificate,seen,Boolean.TRUE.equals(row.get("removed")),revision);
+        // Old iPad builds sent this fixed name/port, without a listening desktop.
+        boolean legacyDesktop = !("iPad".equals(name) && port == 47989);
+        boolean host=row.get("host") instanceof Boolean v?v:legacyDesktop;
+        boolean files=row.get("files") instanceof Boolean v?v:legacyDesktop;
+        return new Device(id,name,address,port.intValue(),certificate,seen,Boolean.TRUE.equals(row.get("removed")),revision,host,files);
     }
-    synchronized void merge(Object values,long now)throws IOException{
-        if(!(values instanceof List<?> rows)||rows.size()>96)throw new IOException("账号设备列表无效。");
-        // Validate the entire update before changing local state.
-        var update=new ArrayList<Device>();for(var value:rows)update.add(parse(value,now));
-        for(var device:update){
-            if(device.id().equals(self))continue;
+    synchronized void merge(Object values,long now)throws IOException {
+        merge(values,now,LIMIT);
+    }
+    private void merge(Object values,long now,int limit)throws IOException {
+        if (!(values instanceof List<?> rows) || rows.size()>limit) throw new IOException("账号设备列表无效。");
+        var update=new ArrayList<Device>();
+        for (Object value:rows) update.add(parse(value,now));
+        // Apply deletions first, so a full registry can replace a device in one exchange.
+        update.sort(java.util.Comparator.comparing(Device::removed).reversed());
+        int active=activeCount();
+        for (var device:update) {
+            if (device.id().equals(self)) continue;
             var old=devices.get(device.id());
-            if((old==null&&devices.size()<96)||(old!=null&&(device.revision()>old.revision()||
-                    (device.revision()==old.revision()&&device.seen()>old.seen()))))devices.put(device.id(),device);
+            if (old!=null && (device.revision()<old.revision() ||
+                    (device.revision()==old.revision() && device.seen()<=old.seen()))) continue;
+            boolean wasActive=old!=null && !old.removed();
+            if (!device.removed() && !wasActive && active>=LIMIT) continue;
+            if (device.removed() || !device.sameEndpoint(old)) verified.remove(device.id());
+            if (device.removed() && wasActive) active--;
+            if (!device.removed() && !wasActive) active++;
+            devices.put(device.id(),device);
         }
+        trimRemoved();
     }
-    synchronized void direct(Device device,long now){
-        if(device.id().equals(self))return;
-        var old=devices.get(device.id());if(old!=null&&old.removed())return;
-        if(devices.size()<96||devices.containsKey(device.id())){
-            devices.put(device.id(),new Device(device.id(),device.name(),device.address(),device.port(),device.certificate(),now,false,old==null?0:old.revision()));verified.put(device.id(),now);
+    private int activeCount() {
+        return (int)devices.values().stream().filter(d->!d.removed()).count();
+    }
+    private void trimRemoved() {
+        if (devices.size()<=LIMIT) return;
+        devices.values().stream().filter(Device::removed)
+                .sorted(java.util.Comparator.comparingLong(Device::revision).reversed())
+                .skip(LIMIT).map(Device::id).toList().forEach(devices::remove);
+    }
+    synchronized boolean direct(Device device,long now) {
+        return direct(device,now,false);
+    }
+    synchronized boolean direct(Device device,long now,boolean restore) {
+        if (device.id().equals(self) || device.removed()) return false;
+        var old=devices.get(device.id());
+        if (old!=null && old.removed() && !restore) return false;
+        if ((old==null || old.removed()) && activeCount()>=LIMIT) return false;
+        long revision=old==null?0:old.revision();
+        if (old!=null && old.removed()) revision=Math.max(now,revision+1);
+        // A reused Tailscale address does not authenticate a former device.
+        verified.keySet().removeIf(id->!id.equals(device.id()) && devices.get(id).address().equals(device.address()));
+        devices.put(device.id(),device.updated(now,false,revision));
+        verified.put(device.id(),now);
+        return true;
+    }
+    synchronized List<Map<String,Object>> gossip() {
+        // The v1 envelope permits 96 rows. Rotate a full registry so that
+        // deletions as well as current devices propagate to older clients.
+        var rows=new ArrayList<>(devices.values());
+        if (rows.size()>LIMIT) java.util.Collections.rotate(rows,-(int)((System.currentTimeMillis()/10000*47)%rows.size()));
+        return rows.stream().limit(LIMIT).map(Device::json).toList();
+    }
+    private boolean online(String id,long now) {
+        Long last=verified.get(id);
+        if (last==null) return false;
+        if (now>=last && now-last<ONLINE_MILLIS) return true;
+        verified.remove(id);
+        return false;
+    }
+    synchronized List<Map<String,Object>> view(long now) {
+        return devices.values().stream().filter(d->!d.removed()).map(device->{
+            Map<String,Object> row=new LinkedHashMap<>(device.json());
+            row.put("online",online(device.id(),now));
+            return row;
+        }).toList();
+    }
+    synchronized void forget(String id)throws IOException {
+        var old=devices.get(id);
+        if (old==null || old.removed()) return;
+        long now=System.currentTimeMillis();
+        devices.put(id,old.updated(now,true,Math.max(now,old.revision()+1)));
+        verified.remove(id);
+        trimRemoved();
+        save();
+    }
+    synchronized List<String> addresses() {
+        return devices.values().stream().filter(d->!d.removed()).map(Device::address).distinct().toList();
+    }
+    synchronized Device byAddress(String address) {
+        Device match=null;
+        for (var d:devices.values()) {
+            if (d.removed() || !d.address().equals(address)) continue;
+            if (verified.containsKey(d.id())) return d;
+            if (match==null || d.seen()>match.seen()) match=d;
         }
+        return match;
     }
-    synchronized List<Map<String,Object>> gossip(){return devices.values().stream().map(Device::json).toList();}
-    synchronized List<Map<String,Object>> view(long now){
-        return devices.values().stream().filter(device->!device.removed()).map(device->{var row=new LinkedHashMap<>(device.json());row.put("online",now-verified.getOrDefault(device.id(),0L)<25_000);return (Map<String,Object>)row;}).toList();
+    synchronized boolean authenticated(String id, String address, long now) {
+        var device=devices.get(id);
+        return device!=null && !device.removed() && device.address().equals(address) && online(id,now);
     }
-    synchronized void forget(String id)throws IOException{
-        var old=devices.get(id);if(old==null)return;
-        long now=System.currentTimeMillis();devices.put(id,new Device(old.id(),old.name(),old.address(),old.port(),old.certificate(),now,true,Math.max(now,old.revision()+1)));verified.remove(id);save();
+    synchronized Device transferPeer(String address,String id,long now)throws IOException {
+        var device=devices.get(id);
+        if (!authenticated(id,address,now))
+            throw new IOException("需要已验证的在线账号设备。");
+        if (!device.files()) throw new IOException("对方设备未提供文件接收服务。");
+        return device;
     }
-    synchronized void restore(String address){
-        long now=System.currentTimeMillis();devices.replaceAll((id,old)->old.removed()&&old.address().equals(address)?
-                new Device(old.id(),old.name(),old.address(),old.port(),old.certificate(),now,false,Math.max(now,old.revision()+1)):old);
-    }
-    synchronized List<String> addresses(){return devices.values().stream().map(Device::address).distinct().toList();}
-    synchronized Device byAddress(String address){return devices.values().stream().filter(d->d.address().equals(address)).findFirst().orElse(null);}
     synchronized void save()throws IOException{
-        byte[] plain=Json.stringify(gossip()).getBytes(StandardCharsets.UTF_8),encrypted=null;
+        byte[] plain=Json.stringify(devices.values().stream().map(Device::json).toList()).getBytes(StandardCharsets.UTF_8),encrypted=null;
         Path temporary=file.resolveSibling(".devices-"+UUID.randomUUID()+".tmp");
         try{
             encrypted=secrets.protect(plain,binding);Files.write(temporary,encrypted,java.nio.file.StandardOpenOption.CREATE_NEW);

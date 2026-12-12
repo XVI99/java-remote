@@ -83,8 +83,26 @@ final class SunshineManagedProfile {
     private static final List<Map<String, String>> PACED_RUNTIME_PATCHES = Stream.concat(
             CANVAS_PICK_RUNTIME_PATCHES.stream(), Stream.of(Map.of(
                     "id", "jrc-paced-fixed-physical-display-v1", "sha256", "1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"))).toList();
-    // Independently reviewed builds. Each digest covers sorted relative paths and hashes of all 117 runtime files.
+    // Independently reviewed builds. Each digest covers sorted relative paths and hashes of all runtime files.
     private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("c23e0f8a5582edeea7aa8c63825aac83193846b84204185fb14792f163a6394e", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
+                            Map.of("id", "jrc-live-rate-v1", "sha256", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"),
+                            Map.of("id", "jrc-session-access-v1", "sha256", "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"),
+                            Map.of("id", "jrc-single-display-stream-v1", "sha256", "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"))).toList()),
+            new ReviewedRuntime("6921613f17403b02df2d1a5990dcdfb42d505fab889a178aedbb0540d3c09cb3", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
+                            Map.of("id", "jrc-live-rate-v1", "sha256", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"),
+                            Map.of("id", "jrc-session-access-v1", "sha256", "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"))).toList()),
+            new ReviewedRuntime("ccc17b0518f0aaa76a14b6ae53f4195164e03299f995a986bff9d432f5c2d1d8", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
+                            Map.of("id", "jrc-live-rate-v1", "sha256", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"))).toList()),
             new ReviewedRuntime("723a9c21cff1df0b8fab8dba7541c1e0129b8a0b4d62edb26d1e49f8144a4fdf", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),

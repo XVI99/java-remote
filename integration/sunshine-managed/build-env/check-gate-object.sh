@@ -2,8 +2,9 @@
 # Fast syntax/object check of the launch gate: compile only main.cpp in the existing build tree (no link, no run).
 set -euo pipefail
 unset MSYS2_ARG_CONV_EXCL MSYS2_ENV_CONV_EXCL
-BUILD=/f/remoteConnect/java-remote/tools/sunshine-build
-test "$(cygpath -m "$BUILD")" = "F:/remoteConnect/java-remote/tools/sunshine-build"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
+BUILD="$ROOT/tools/sunshine-build"
+test ! -L "$ROOT/tools" && test ! -L "$BUILD"
 test -f "$BUILD/build.ninja"
 ninja -C "$BUILD" CMakeFiles/sunshine.dir/src/main.cpp.obj
 OBJ="$BUILD/CMakeFiles/sunshine.dir/src/main.cpp.obj"

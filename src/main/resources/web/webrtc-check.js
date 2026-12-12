@@ -174,7 +174,7 @@
       const elapsed = (performance.now()-t0)/1000;
       ctx.fillStyle = '#0f192e'; ctx.fillRect(0,0,WIDTH,HEIGHT);
       ctx.fillStyle = '#e7f2ff'; ctx.font = '28px monospace';
-      ctx.fillText('JavaRemote — TEST ONLY',32,56);
+      ctx.fillText('giantsRemote — TEST ONLY',32,56);
       ctx.fillText(`video ${(++t.ticks).toString().padStart(5,'0')}`,32,108);
       ctx.fillStyle = '#f9cb54'; ctx.fillRect(32+(elapsed*110)%(WIDTH-130),180,55,55);
     };

@@ -17,8 +17,8 @@ import java.util.function.BooleanSupplier;
 
 /** Pipe and signaling fixtures. No server process, UDP send, real screen, or microphone. */
 public final class NativeVideoCheckTest {
-    private static final InetAddress IPAD = address(100,120,191,6), OTHER = address(100,80,2,7),
-            HOST = address(100,87,171,6), EXTERNAL = address(192,0,2,7);
+    private static final InetAddress IPAD = address(100,64,9,13), OTHER = address(100,64,9,14),
+            HOST = address(100,64,9,15), EXTERNAL = address(192,0,2,7);
     private static final String HOST_IP = HOST.getHostAddress();
     private static final String FINGERPRINT = "a=fingerprint:sha-256 " + "0A:".repeat(31) + "0B\r\n";
     private static final String OFFER = sdp("recvonly", "actpass");

@@ -119,7 +119,7 @@ public final class DesktopLauncher {
             try{
                 launchWorkbench();
             }catch(IOException failure){
-                JOptionPane.showMessageDialog(null,failure.getMessage(),"JavaRemote",JOptionPane.ERROR_MESSAGE);
+                JOptionPane.showMessageDialog(null,failure.getMessage(),"giantsRemote",JOptionPane.ERROR_MESSAGE);
             }
             return;
         }
@@ -146,10 +146,10 @@ public final class DesktopLauncher {
 
     private static void launchWorkbench()throws IOException{
         Path application=SunshineRecovery.AppImage.locate().launcher().getParent();
-        Path client=application.resolve("Client/JavaRemoteClient.exe");
-        if(!Files.isRegularFile(client))client=application.getParent().resolve("Client/JavaRemoteClient.exe");
+        Path client=application.resolve("Client/giantsRemoteClient.exe");
+        if(!Files.isRegularFile(client))client=application.getParent().resolve("Client/giantsRemoteClient.exe");
         if(!Files.isRegularFile(client))throw new IOException("工作台文件缺失，请使用完整应用包，或运行 build-app.ps1 构建。");
-        new ProcessBuilder(client.toString()).directory(client.getParent().toFile()).start();
+        WorkbenchSupervisor.launch(client);
     }
 
     private DesktopLauncher() {

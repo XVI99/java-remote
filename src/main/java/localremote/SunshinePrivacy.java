@@ -15,6 +15,9 @@ final class SunshinePrivacy implements AutoCloseable {
     private Attempt active;
     private PrivacyController retiring;
     private long revision;
+    private SunshineAdminClient.PhysicalCapture attemptedScope, blockedScope;
+    private int automaticAttempts;
+    private long retryAt;
     private boolean authorizing,closed;
     private String message="等待已配对设备的固定显示源串流";
 
@@ -59,6 +62,26 @@ final class SunshinePrivacy implements AutoCloseable {
         return new View(canAuthorize,!closed&&(authorizing||attempt!=null),phase,label);
     }
 
+    // An asynchronous request is not a grant. Retry only initial setup
+    // failures, never a local revoke, emergency release or failed cover.
+    synchronized void authorizeForCurrentCapture(){
+        var binding=backend.privacyBinding();
+        if (binding==null || closed || active!=null || authorizing) return;
+        var scope=binding.scope();
+        if (scope.equals(blockedScope)) return;
+        if (!scope.equals(attemptedScope)) {
+            attemptedScope=scope;
+            automaticAttempts=0;
+            retryAt=0;
+        }
+        long now=System.nanoTime();
+        if (automaticAttempts>=3 || (automaticAttempts>0 && now-retryAt<0)) return;
+        if (authorize()) {
+            automaticAttempts++;
+            retryAt=now+TimeUnit.SECONDS.toNanos(automaticAttempts*3L);
+        }
+    }
+
     synchronized boolean authorize(){
         if(!view().canAuthorize())return false;
         var binding=backend.privacyBinding();
@@ -93,6 +116,7 @@ final class SunshinePrivacy implements AutoCloseable {
                 if(closed||ticket!=revision)return;
                 var guard=guardLauncher==null?new PrivacyController(true):new PrivacyController(guardLauncher);
                 active=new Attempt(binding,grant,new WorkerBridge.PrivacyFeed(grant,primary.width(),primary.height(),virtual,proof),guard);
+                blockedScope=binding.scope();
                 grant=0;
                 authorizing=false;
             }
@@ -151,7 +175,11 @@ final class SunshinePrivacy implements AutoCloseable {
         }catch(IOException|RuntimeException unavailable){/* A stale/missing acknowledgement is presented as unknown, never as enabled. */}
     }
 
-    synchronized void revoke(){withdraw("已撤销本次防窥授权");}
+    synchronized void revoke(){
+        var binding=backend.privacyBinding();
+        if (binding!=null) blockedScope=binding.scope();
+        withdraw("已撤销本次防窥授权");
+    }
 
     private void withdraw(String reason){
         ++revision;

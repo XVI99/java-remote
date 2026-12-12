@@ -31,23 +31,45 @@ fi
 mkdir -- "$output"
 output=$(cd -- "$output" && pwd -P)
 
-xcodebuild -project "$project" -scheme 'JavaRemote iPad' -configuration Release \
+# Resize the same app artwork for every catalog slot, including the marketing icon.
+catalog="$root/Limelight/Images.xcassets/AppIcon.appiconset"
+python3 - "$catalog" "$root/JavaRemote.png" <<'PY'
+from pathlib import Path
+import json, subprocess, sys
+path = Path(sys.argv[1])
+for slot in json.loads((path/'Contents.json').read_text())['images']:
+    if 'filename' in slot:
+        pixels = str(int(float(slot['size'].split('x')[0]) * int(slot['scale'][:-1])))
+        subprocess.run(['sips', '-z', pixels, pixels, sys.argv[2], '--out', str(path / slot['filename'])],
+                       check=True, stdout=subprocess.DEVNULL)
+PY
+xcodebuild -quiet -project "$project" -scheme 'giantsRemote iPad' -configuration Release \
     -sdk "$sdk" -destination "$destination" -derivedDataPath "$output/DerivedData" \
-    -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO build
+    -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+    'OTHER_CFLAGS=$(inherited) "-ffile-prefix-map=$(SRCROOT)=."' \
+    'OTHER_CPLUSPLUSFLAGS=$(inherited) "-ffile-prefix-map=$(SRCROOT)=."' build
 
-app="$output/DerivedData/Build/Products/Release-$sdk/JavaRemote.app"
-[[ -f "$app/Info.plist" && -x "$app/JavaRemote" ]]
+app="$output/DerivedData/Build/Products/Release-$sdk/giantsRemote.app"
+[[ -f "$app/Info.plist" && -x "$app/giantsRemote" ]]
 if [[ $mode == --simulator ]]; then
     printf 'Simulator app: %s\n' "$app"
     exit 0
 fi
 
-xcrun lipo -verify_arch arm64 "$app/JavaRemote"
+cp "$root/Lucide-LICENSE.txt" "$app/"
+cp "$root/LICENSE.txt" "$app/Moonlight-LICENSE.txt"
+xcrun lipo "$app/giantsRemote" -verify_arch arm64
+# The existing public workflow uses its original artifact name. Only the
+# transport filename is legacy. The bundle and local delivery use giantsRemote.
+ipa="$output/giantsRemote-iPad.ipa"
+if [[ ${GITHUB_WORKFLOW:-} == 'JavaRemote iPad' ]]; then
+    ipa="$output/JavaRemote-iPad.ipa"
+fi
 package="$output/Packaging"
 mkdir -p -- "$package/Payload"
-ditto "$app" "$package/Payload/JavaRemote.app"
+ditto "$app" "$package/Payload/giantsRemote.app"
 (
     cd -- "$package"
-    ditto -c -k --norsrc --keepParent Payload "$output/JavaRemote-unsigned.ipa"
+    ditto -c -k --norsrc --keepParent Payload "$ipa"
 )
-shasum -a 256 "$output/JavaRemote-unsigned.ipa"
+python3 "$root/verify-ipa.py" "$ipa"

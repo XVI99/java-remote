@@ -45,7 +45,7 @@ class BrowserPairingTest(unittest.TestCase):
         env.pop('LOCALREMOTE_TOKEN', None)
         app = os.environ.get('LOCALREMOTE_TEST_JAR')
         launch = (['-cp', str(pathlib.Path(app).resolve()), 'localremote.RemoteServer'] if app else
-                  ['-jar', str(ROOT / 'dist/java-remote.jar')])
+                  ['-jar', str(ROOT / 'build/legacy/java-remote.jar')])
         args = [java, '-Dfile.encoding=UTF-8', *launch, '--demo', '--port', str(self.port)]
         if profile is not None:
             args += ['--profile', str(profile)]

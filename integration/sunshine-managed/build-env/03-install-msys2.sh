@@ -3,21 +3,13 @@
 # Invoked through msys2_shell.cmd -ucrt64 -defterm -no-start -here -c "bash <this script>".
 set -euo pipefail
 unset MSYS2_ARG_CONV_EXCL MSYS2_ENV_CONV_EXCL   # see 04-build-sunshine.sh
-OUT_DIR="/f/remoteConnect/java-remote/integration/sunshine-managed/build-env"
+OUT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 export CHERE_INVOKING=enabled_from_arguments
 cd "$OUT_DIR"
 
-echo "== environment =="; echo "MSYSTEM=$MSYSTEM MINGW_PREFIX=$MINGW_PREFIX"; uname -a
+echo "== environment =="; echo "MSYSTEM=$MSYSTEM MINGW_PREFIX=$MINGW_PREFIX"; uname -sr
 
-# Use the user's existing local proxy only if it can reach the MSYS2 repo; otherwise stay direct.
-export http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}"
-for candidate in http://127.0.0.1:7890 http://127.0.0.1:7897; do
-  if curl --proxy "$candidate" --silent --fail --head --connect-timeout 5 --max-time 20 https://repo.msys2.org/mingw/ucrt64/ucrt64.db >/dev/null 2>&1; then
-    export http_proxy="$candidate" https_proxy="$candidate"; echo "proxy: $candidate"; break
-  fi
-done
-[ -n "${https_proxy:-}" ] && echo "using proxy $https_proxy" || echo "direct connection"
-
+# Respect caller proxy settings. Never print proxy URLs or credentials.
 # Mirror lists are left exactly as shipped: all official mirrors are enabled and pacman falls through them in order.
 
 # Keyring: the base archive ships an initialised keyring; only initialise if it is genuinely empty.

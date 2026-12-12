@@ -1,27 +1,33 @@
-# JavaRemote
+# giantsRemote
 
-面向 Windows 与 iPad 的远程桌面项目，提供设备配对、高清串流、多屏查看与键鼠控制。
+Windows 与 iPad 远程桌面应用。支持控制和观看、显示屏切换、文本剪贴板和网络自适应码率。
 
-## 当前状态
+## 下载 [预览版 4](https://github.com/XVI99/java-remote/releases/tag/v0.2.0-preview.4)
 
-Windows 预览版已加入账号登录、独立远控窗口、显示屏标签切换与分离、文本剪贴板同步和隐私屏状态反馈。真实双机联测与长期稳定性仍待验收，iPad 版本仍在完善。
+| 平台 | 下载 | 使用说明 |
+| --- | --- | --- |
+| Windows x64 | [单文件 EXE](https://github.com/XVI99/java-remote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe) · [SHA-256](https://github.com/XVI99/java-remote/releases/download/v0.2.0-preview.4/giantsRemote-Windows-x64.exe.sha256) | 双击运行，无需安装 JDK 或手动解压。升级前请从托盘退出旧版。 |
+| iPadOS 15 及以上 | [未签名 IPA](https://github.com/XVI99/java-remote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa) · [SHA-256](https://github.com/XVI99/java-remote/releases/download/v0.2.0-preview.4/giantsRemote-iPad.ipa.sha256) | 需要自行签名后安装。当前用于控制或观看 Windows 设备。 |
+
+## 开始使用
+
+1. 在两台设备上登录 Tailscale，确认能够互相访问。两台 Windows 使用同一个 EXE，各自都能发起和接受连接。
+2. 首次打开时，在自己的设备上填写相同的账号和密码。下次打开会自动登录。未找到设备时，可手动添加对方的 Tailscale IP。
+3. 选择在线设备，默认进入控制模式。只需查看画面时，选择观看模式。
+
+Windows 远控窗口一次显示一块屏幕。将显示屏标签拖到窗口外，即可分别移动、最小化或全屏。关闭任意一侧，标签会回到保留的窗口。iPad 通过菜单切换屏幕。
+
+Windows 工作台可直接[传输文件和文件夹](integration/moonlight-workbench/FILE-TRANSFER.md)。关闭工作台会收进系统托盘，右键单击托盘图标并选择「退出」可结束应用。
+
+本版已完成本机合成画面测试。实际画质和帧率取决于显示器、编解码能力和网络环境。双机长测及 iPad 真机验证尚未完成。
 
 ## 构建与测试
 
-Windows 用户可从 [Releases](https://github.com/XVI99/java-remote/releases) 下载 JavaRemote-Windows-x64.exe，双击进入原生工作台。运行组件随文件提供，无需安装 JDK，也无需手动解压。
+各平台的依赖和构建步骤见下方说明。Windows 源码构建需要 JDK 17 和原生工具链，测试还需 Node.js 和 Python。
 
-两台 Windows 使用同一个应用，无需注册，首次填写自定义账号和密码。其他电脑使用相同信息登录，并保持 Tailscale 登录且相互可达，即可自动上线、同步设备列表；也可以手动添加对方的 Tailscale IP。
-
-默认连接为控制模式，也可选择观看模式。每个远控窗口只显示当前选中的屏幕；拖出标签可独立显示，关闭其中一个窗口会将标签合并回剩余窗口。
-
-下列命令用于源码构建，需要 JDK 17。测试还需要 Node.js 和 Python。
-
-    .\build-app.ps1
-    .\package-app.ps1 -AppDirectory .\dist\JavaRemoteApp\JavaRemote
+    .\build-release.ps1
     .\test.ps1
     python .\tests\http_smoke.py
-
-原生组件需要各自的工具链，参见组件构建说明。
 
 ## 组件
 
@@ -30,5 +36,3 @@ Windows 用户可从 [Releases](https://github.com/XVI99/java-remote/releases) �
 - [主机集成](integration/sunshine-managed/README.md)
 - [测试说明](TESTING.md)
 - [第三方许可](THIRD-PARTY-NOTICES.md)
-
-两端均需更新到同一预览版。使用前请在自己的设备和网络上验证。

@@ -54,7 +54,7 @@ public final class AccountPeersTest {
             second.merge(Json.parse(Json.stringify(first.gossip())),now);check(second.view(now).size()==1,"third device receives shared list");
             first.forget(device.id());first.direct(device,now+1000);check(first.view(now+1000).isEmpty(),"background discovery does not undo removal");
             second.merge(Json.parse(Json.stringify(first.gossip())),now+1000);check(second.view(now+1000).isEmpty(),"removal syncs between account devices");
-            first.restore(target);first.direct(device,now+1000);
+            first.direct(device,now+1000,true);
             second.merge(Json.parse(Json.stringify(first.gossip())),now+1000);check(second.view(now+1000).size()==1,"explicit re-add survives stale removal gossip");
             first.save();var restored=new AccountDevices(root,a.scope(),"11111111-1111-4111-8111-111111111111",SunshineTestFixture.IDENTITY_STORE);
             check(restored.view(now+1000).size()==1&&!Boolean.TRUE.equals(restored.view(now+1000).get(0).get("online")),"restart preserves list and resets online assertions");
@@ -64,6 +64,7 @@ public final class AccountPeersTest {
             check(invalid&&first.view(now).size()==1,"invalid gossip cannot partially mutate registry");
             check(TailscaleStatus.parsePeers("{\"BackendState\":\"Running\",\"Peer\":{\"a\":{\"Online\":true,\"TailscaleIPs\":[\"100.64.2.2\",\"fd7a::2\"]},\"b\":{\"Online\":false,\"TailscaleIPs\":[\"100.64.2.3\"]}}}").equals(List.of(target)),"peer discovery selects online tailnet IPv4 only");
         }
+        checkDeviceStates();
         checkHttpPeers();
         System.out.println("PASS "+checks+" account peer authentication, replay/target binding, list sharing, offline persistence and deletion checks (synthetic only)");
     }
@@ -91,6 +92,21 @@ public final class AccountPeersTest {
                 var second=new AccountPeers(b,rightDevices,new AccountDevices.Device(rightId,"Fixture right",right,47989,"2".repeat(64),slow.millis()),slow,new java.net.InetSocketAddress("127.0.0.1",0),routes,source->left);
                 var wrong=new AccountPeers(foreign,badDevices,new AccountDevices.Device(badId,"Fixture wrong",bad,47989,"3".repeat(64),now),Clock.systemUTC(),new java.net.InetSocketAddress("127.0.0.1",0),routes,source->left)){
                 ports.put(left,first.listeningPort());ports.put(right,second.listeningPort());ports.put(bad,wrong.listeningPort());
+                // A saved device should re-authenticate even if enumerating the tailnet stalls.
+                var saved=new AccountDevices.Device(rightId,"Fixture right",right,47989,"2".repeat(64),now);
+                leftDevices.merge(Json.parse(Json.stringify(List.of(saved.json()))),fast.millis());
+                check(Boolean.FALSE.equals(first.view().get(0).get("online")),"cached device is not trusted");
+                var release=new java.util.concurrent.CountDownLatch(1);
+                try {
+                    first.discover(()->{
+                        try{release.await(6,java.util.concurrent.TimeUnit.SECONDS);}
+                        catch(InterruptedException done){Thread.currentThread().interrupt();}
+                        return List.of(right);
+                    });
+                    long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
+                    while(!Boolean.TRUE.equals(first.view().get(0).get("online"))&&System.nanoTime()<deadline)Thread.sleep(20);
+                    check(Boolean.TRUE.equals(first.view().get(0).get("online")),"known peers do not wait for Tailscale enumeration");
+                } finally { release.countDown(); }
                 first.add(right);
                 check(first.view().size()==1&&Boolean.TRUE.equals(first.view().get(0).get("online")),"HTTP peer online with four-day clock difference");
                 second.add(left);
@@ -108,8 +124,65 @@ public final class AccountPeersTest {
                 second.add(left);check(second.view().size()==2,"HTTP shares future-clock gossip without asserting third device online");
                 leftDevices.forget(third);second.add(left);
                 check(second.view().size()==1,"HTTP deletion gossip shared despite clock differences");
+                var viewer=new AccountDevices.Device(leftId,"Fixture controller",left,47989,"1".repeat(64),now,false,0,false,false);
+                try(var outgoing=new AccountPeers(a,leftDevices,viewer,fast,null,routes,source->right)){
+                    check(!outgoing.receiving() && outgoing.listeningPort()==0,"outgoing path binds no listener");
+                    outgoing.add(right);
+                    check(rightDevices.authenticated(leftId,left,slow.millis()) && !rightDevices.byAddress(left).host(),
+                            "signed peer sync succeeds while local receiving is unavailable");
+                    var remote=outgoing.preparePair(right,"6".repeat(64),"2345");
+                    check(remote.host() && remote.id().equals(rightId),"pairing can start without local hosting");
+                    var waiting=second.pending().get(0);
+                    rightDevices.forget(leftId);
+                    check(!second.consumed(waiting),"removal invalidates a pending pairing intent");
+                    second.advertise(47989,null);
+                    boolean unavailable=false;
+                    try{outgoing.preparePair(right,"6".repeat(64),"2345");}catch(java.io.IOException expected){unavailable=true;}
+                    check(unavailable && second.pending().isEmpty(),"unready host refuses new pairing intents");
+                }
             }
         }
     }
+    private static void checkDeviceStates() throws Exception {
+        var dir=Files.createTempDirectory("jrc-device-state-");
+        String self=java.util.UUID.randomUUID().toString(), first=java.util.UUID.randomUUID().toString();
+        long now=System.currentTimeMillis();
+        var list=new AccountDevices(dir,"fixture",self,SunshineTestFixture.IDENTITY_STORE);
+        String addr="100.64.50.1";
+        var viewer=new AccountDevices.Device(first,"iPad",addr,47989,"a".repeat(64),now,false,0,false,false);
+        var old=new java.util.LinkedHashMap<>(viewer.json());
+        old.remove("host"); old.remove("files");
+        var legacy=AccountDevices.parse(Json.parse(Json.stringify(old)),now);
+        check(!legacy.host() && !legacy.files(),"legacy iPad never advertises a guessed desktop");
+        check(list.direct(viewer,now)&&list.authenticated(first,addr,now),"controller-only peer has presence");
+        try {list.transferPeer(addr,first,now);throw new AssertionError("controller-only file target");}
+        catch(java.io.IOException expected){check(true,"no files for viewer");}
+        var pc=new AccountDevices.Device(first,"Windows",addr,47989,"b".repeat(64),now+1);
+        list.merge(Json.parse(Json.stringify(List.of(pc.json()))),now+1);
+        check(!list.authenticated(first,addr,now+1),"a new certificate or capability needs fresh proof");
+        list.direct(pc,now+2);
+        var moved=new AccountDevices.Device(first,pc.name(),"100.64.50.2",47989,pc.certificate(),now+3);
+        list.merge(Json.parse(Json.stringify(List.of(moved.json()))),now+3);
+        check(!list.authenticated(first,moved.address(),now+3),"address changes cannot inherit presence");
+        list.direct(pc,now+4);
+        check(!list.authenticated(first,addr,now+3),"clock rollback expires a presence assertion");
+        list.forget(first);
+        check(list.byAddress(addr)==null && list.addresses().isEmpty(),"tombstone is not a target");
+        var replacement=new AccountDevices.Device(java.util.UUID.randomUUID().toString(),"New",addr,47989,"c".repeat(64),now);
+        check(list.direct(replacement,now+5,true)&&list.view(now+5).size()==1 &&
+                list.byAddress(addr).id().equals(replacement.id()),"restore only the verified ID");
+        var removals=new java.util.ArrayList<Map<String,Object>>();
+        for(int n=0;n<96;n++) removals.add(new AccountDevices.Device(java.util.UUID.randomUUID().toString(),
+                "Removed","100.64.51."+(n+1),47989,"d".repeat(64),now,true,now+n).json());
+        list.merge(Json.parse(Json.stringify(removals)),now+6);
+        check(list.gossip().size()==96 && list.view(now+6).size()==1,"bounded v1 gossip after deletions");
+        for(int n=0;n<95;n++) check(list.direct(new AccountDevices.Device(java.util.UUID.randomUUID().toString(),
+                "Fixture","100.64.52."+(n+1),47989,"e".repeat(64),now),now+7),"available slot");
+        check(!list.direct(viewer,now+8,true),"a full active list reports failure");
+        list.save();
+        var restored=new AccountDevices(dir,"fixture",self,SunshineTestFixture.IDENTITY_STORE);
+        check(restored.view(now+9).size()==96 && restored.addresses().size()==96,"cache includes all active records");
+    }
+
     static void check(boolean condition,String reason){checks++;if(!condition)throw new AssertionError(reason);}
 }
