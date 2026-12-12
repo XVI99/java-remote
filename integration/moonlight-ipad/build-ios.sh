@@ -45,7 +45,7 @@ for slot in json.loads((path/'Contents.json').read_text())['images']:
 PY
 xcodebuild -quiet -project "$project" -scheme 'JavaRemote iPad' -configuration Release \
     -sdk "$sdk" -destination "$destination" -derivedDataPath "$output/DerivedData" \
-    -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO build
+    -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 
 app="$output/DerivedData/Build/Products/Release-$sdk/JavaRemote.app"
 [[ -f "$app/Info.plist" && -x "$app/JavaRemote" ]]

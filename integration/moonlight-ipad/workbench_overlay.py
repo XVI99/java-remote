@@ -35,6 +35,11 @@ def apply(files, stock, edit):
     edit(main, 'if (_selectedHost != nil && _selectedHost.pairState == PairStatePaired) {',
          'if (TARGET_OS_TV && _selectedHost != nil && _selectedHost.pairState == PairStatePaired) {')
 
+    edit(main, '    [super viewDidAppear:animated];', """    [super viewDidAppear:animated];
+#if TARGET_OS_SIMULATOR && !TARGET_OS_TV
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-jrShowQuality"] && !self.presentedViewController)
+        [self jrcShowQuality];
+#endif""")
     # Disable the game settings drawer, its edge gesture and the redundant
     # navigation bar. Each workbench column has an independent scroll view.
     edit(main, '    [self.view addGestureRecognizer:self.revealViewController.panGestureRecognizer];',
@@ -44,6 +49,7 @@ def apply(files, stock, edit):
     edit(main, '    [super viewWillAppear:animated];', '''    [super viewWillAppear:animated];
 #if !TARGET_OS_TV
     [self.navigationController setNavigationBarHidden:YES animated:NO];
+    [self updateHosts];
     self.view.window.overrideUserInterfaceStyle =
         [NSUserDefaults.standardUserDefaults integerForKey:@"JRInterfaceStyle"];
 #endif''')

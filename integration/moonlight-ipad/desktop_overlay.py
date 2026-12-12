@@ -38,6 +38,27 @@ def settings(edit):
 
 def control(files, git, source, edit):
     repo = 'moonlight-common/moonlight-common-c'
+    # A paste is one ordered UTF-8 event. Common C already splits it into
+    # individual Unicode scalars. Cancel the unsent portion when control ends.
+    key = f'{repo}/src/InputStream.c'
+    files[key] = git(source / repo, 'show', 'HEAD:src/InputStream.c').replace('\r\n', '\n')
+    edit(key, 'static bool initialized;', """static bool initialized;
+#include <stdatomic.h>
+static atomic_uint jrcTextEpoch;
+void LiJavaRemoteCancelText(void) {
+    atomic_fetch_add_explicit(&jrcTextEpoch, 1, memory_order_relaxed);
+}""")
+    edit(key, '    uint32_t enetPacketFlags;\n    uint8_t channelId;',
+         '    uint32_t enetPacketFlags;\n    uint32_t textEpoch;\n    uint8_t channelId;')
+    edit(key, '    holder->channelId = CTRL_CHANNEL_UTF8;',
+         '    holder->textEpoch = atomic_load_explicit(&jrcTextEpoch, memory_order_relaxed);\n    holder->channelId = CTRL_CHANNEL_UTF8;')
+    live = 'holder->textEpoch == atomic_load_explicit(&jrcTextEpoch, memory_order_relaxed)'
+    edit(key, 'while (i < totalLength && !PltIsThreadInterrupted(&inputSendThread))',
+         'while (i < totalLength && ' + live + ' && !PltIsThreadInterrupted(&inputSendThread))')
+    edit(key, 'while (!PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit())',
+         'while (' + live + ' && !PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit())')
+    edit(key, 'if (!sendInputPacket(&splitPacket, i + 1 < totalLength))',
+         'if (!sendInputPacket(&splitPacket, i + codePointLength < totalLength))')
     key = f'{repo}/src/ControlStream.c'
     files[key] = git(source / repo, 'show', 'HEAD:src/ControlStream.c').replace('\r\n', '\n')
     edit(key, 'static int lastIntervalLossPercentage;', '''static int lastIntervalLossPercentage;
@@ -104,7 +125,8 @@ def apply(files, edit):
                 [self prepareToStreamApp:desktop];
                 self->_jrcLaunchScreens = nil;''')
     edit('Limelight/Stream/StreamConfiguration.h', '@property NSString* host;', '''@property NSString* host;
-@property (nonatomic, copy) NSArray *jrScreens;''')
+@property (nonatomic, copy) NSArray *jrScreens;
+@property (nonatomic, copy) NSString *jrHostName;''')
     # Account-based discovery does not populate the Moonlight codec flags.
     # Reuse the serverinfo already fetched by StreamManager before starting RTSP.
     info = '    // Only perform this check on GFE (as indicated by MJOLNIR in state value)'
@@ -120,6 +142,7 @@ def apply(files, edit):
     anchor = '    _streamConfig.width = [streamSettings.width intValue];'
     edit(main, anchor, anchor + '''
 #if !TARGET_OS_TV
+    _streamConfig.jrHostName = app.host.name;
     _streamConfig.jrScreens = _jrcLaunchScreens;
     CGSize raster = JRRaster(_jrcLaunchScreens, CGSizeMake(_streamConfig.width, _streamConfig.height));
     if ((raster.width <= 4096 && raster.height <= 4096) ||

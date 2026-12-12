@@ -163,7 +163,12 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     brand.numberOfLines = 1;
     brand.adjustsFontSizeToFitWidth = YES;
     _sync = JRWorkbenchButton(@"refresh-cw", nil, @"同步设备", NO, self, @selector(refresh));
-    UIStackView *header = JRRow(@[JRIconView(@"monitor", 28), brand, _sync], 8);
+    UIImageView *appIcon = JRIconView(@"monitor", 32);
+    appIcon.image = [UIImage imageNamed:@"AppIcon76x76"] ?: appIcon.image;
+    appIcon.layer.cornerRadius = 8;
+    appIcon.layer.cornerCurve = kCACornerCurveContinuous;
+    appIcon.clipsToBounds = YES;
+    UIStackView *header = JRRow(@[appIcon, brand, _sync], 8);
 
     _login = JRWorkbenchButton(@"circle-user-round", nil, @"账号与设备", NO, self, @selector(accountAction));
     _login.accessibilityIdentifier = @"workbenchOpenHost";

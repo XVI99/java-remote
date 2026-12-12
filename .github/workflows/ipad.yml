@@ -27,6 +27,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare iPad simulator build
+        run: |
+          python3 integration/moonlight-ipad/fetch-upstream.py
+          python3 integration/moonlight-ipad/prepare.py
       - name: Launch iPad simulator in light and dark mode
         timeout-minutes: 9
         run: bash integration/moonlight-ipad/check-simulator.sh

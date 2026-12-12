@@ -38,6 +38,8 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
     UILabel *_jrcHUDPrimary, *_jrcHUDDetail;
     NSString *_jrcPrivacyNotice;
     CFTimeInterval _jrcPrivacyDeadline;
+    UILabel *_jrcIdentity;
+    CFTimeInterval _jrcStartTime;
     BOOL _jrcRequestOn;''')
     edit(stream, '    _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];',
          '''#if TARGET_OS_TV
@@ -136,6 +138,26 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
 ''')
 
     manager = 'Limelight/Stream/StreamManager'
+    for anchor in ('    NSString* pairStatus = [serverInfoResp getStringTag:@"PairStatus"];',
+                   '    HttpResponse* launchResp = [[HttpResponse alloc] init];',
+                   '    HttpResponse* resumeResp = [[HttpResponse alloc] init];'):
+        edit(manager + '.m', anchor, ('    if (self.cancelled) return;\n' if 'pairStatus' in anchor
+                                      else '    if (self.cancelled) return NO;\n') + anchor)
+    for old, new in {
+        'Starting %@...': '正在连接 %@…',
+        '%s in progress...': '正在连接 · %s',
+        'Connection Error': '连接异常', 'Connection Failed': '连接失败',
+        'Connection Terminated': '连接已断开', 'OK': '好',
+        'No video received from host.': '没有收到主机的视频数据。',
+        'Your network connection isn\'t performing well. Reduce your video bitrate setting or try a faster connection.':
+            '当前网络不稳定，请降低码率或检查 Tailscale 连接。',
+        r'The connection was terminated\n\nError code: %@': '远程连接已结束，错误代码 %@',
+        '%s failed with error %d': '连接阶段 %s 失败，错误代码 %d',
+        r'\n\nCheck your firewall and port forwarding rules for port(s):\n%s': r'\n\n请检查防火墙是否允许以下端口通过 Tailscale 连接。\n%s',
+    }.items():
+        files[stream] = files[stream].replace('@"' + old + '"', '@"' + new + '"')
+    edit(manager + '.m', '@"Failed to connect to PC"', '@"无法连接主机，请检查两端的 Tailscale 状态。"')
+    edit(manager + '.m', '@"Device not paired to PC"', '@"设备配对已失效。请返回工作台重新连接。"')
     stat_method = '- (BOOL)jrcVideoStats:(video_stats_t *)stats codec:(NSString **)codec'
     edit(manager + '.h', '- (NSString*) getStatsOverlayText;', '- (NSString*) getStatsOverlayText;\n' + stat_method + ';')
     edit(manager + '.m', '- (NSString*) getStatsOverlayText {', stat_method + ''' {
@@ -175,10 +197,17 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
 def patch_input(stock, edit):
     view = 'Limelight/Input/StreamView.m'
     contents = stock(view)
+    edit(view, '    return LiSendPenEvent(type, LI_TOOL_TYPE_PEN, 0, location.x / videoSize.width, location.y / videoSize.height,',
+         '    int result = LiSendPenEvent(type, LI_TOOL_TYPE_PEN, 0, location.x / videoSize.width, location.y / videoSize.height,')
+    edit(view, '    [self getTiltFromAltitudeAngle:event.altitudeAngle]) != LI_ERR_UNSUPPORTED;', """    [self getTiltFromAltitudeAngle:event.altitudeAngle]);
+    if (result == 0 && type == LI_TOUCH_EVENT_DOWN) jrPenDown = YES;
+    if (type == LI_TOUCH_EVENT_UP || type == LI_TOUCH_EVENT_CANCEL) jrPenDown = NO;
+    return result != LI_ERR_UNSUPPORTED;""")
     edit('Limelight/Input/StreamView.h', '- (void) showOnScreenControls;', '''- (void) showOnScreenControls;
 - (void)jrcToggleKeyboard;
 - (void)jrcSuspendInput;''')
     edit(view, '    NSMutableSet* keysDown;', '''    NSMutableSet* keysDown;
+    BOOL jrPenDown;
     NSMutableDictionary<NSNumber *, UIPress *> *heldKeys;''')
     edit(view, '    keysDown = [[NSMutableSet alloc] init];',
          '    heldKeys = [NSMutableDictionary dictionary];\n    keysDown = [[NSMutableSet alloc] init];')
@@ -213,6 +242,12 @@ def patch_input(stock, edit):
 }
 
 - (void)jrcSuspendInput {
+    extern void LiJavaRemoteCancelText(void);
+    LiJavaRemoteCancelText();
+    if (jrPenDown) {
+        LiSendPenEvent(LI_TOUCH_EVENT_CANCEL, LI_TOOL_TYPE_PEN, 0, 0, 0, 0, 0, 0, 0, 0);
+        jrPenDown = NO;
+    }
     if (!self.userInteractionEnabled) return;
     [keyInputField resignFirstResponder];
     [self resignFirstResponder];
@@ -260,7 +295,7 @@ def patch_input(stock, edit):
         if (key.keycode) [self sendLowLevelEvent:key];
         else if (text.length) {
             NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
-            if (data.length && data.length <= 4096) LiSendUtf8TextEvent(data.bytes, (unsigned int)data.length);
+            if (data.length && data.length <= INT_MAX) LiSendUtf8TextEvent(data.bytes, (unsigned int)data.length);
         }
     }
 

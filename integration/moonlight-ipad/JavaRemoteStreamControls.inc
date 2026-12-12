@@ -18,6 +18,7 @@
 }
 
 - (void)jrcStartStreamControls {
+    _jrcStartTime = CACurrentMediaTime();
     _jrcReady = YES;
     _jrcHandle.accessibilityLabel = @"控制中心";
     _jrcRateSupported = LiJavaRemoteRateSupported() != 0;
@@ -180,6 +181,7 @@
 
 - (void)jrcChangeMode {
     _jrcWatchOnly = _jrcMode.selectedSegmentIndex == 1;
+    [NSUserDefaults.standardUserDefaults setBool:_jrcWatchOnly forKey:@"JRWatchOnly"];
     [self jrcSyncStreamInput];
     [self jrcUpdateStats];
 }
@@ -198,7 +200,7 @@
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     NSString *message = nil;
     if (!data.length) message = @"iPad 剪贴板没有可用的文本。";
-    else if (data.length > 4096) message = @"一次最多输入 4 KB 文本，请分段粘贴。";
+    else if (data.length > INT_MAX) message = @"文本超过系统单次输入可用空间。";
     else if (LiSendUtf8TextEvent(data.bytes, (unsigned int)data.length) != 0) message = @"发送失败，请检查远程连接。";
     if (!message) {
         [self jrcClosePanel];
@@ -329,6 +331,11 @@
     uint32_t rtt = 0, jitter = 0;
     BOOL measured = LiGetEstimatedRttInfo(&rtt, &jitter);
     CFTimeInterval now = CACurrentMediaTime();
+    if (!_jrcPanel.hidden) {
+        int elapsed = (int)MAX(0, now - _jrcStartTime);
+        _jrcIdentity.text = [NSString stringWithFormat:@"%@  ·  %02d:%02d:%02d",
+            self.streamConfig.jrHostName ?: @"远程电脑", elapsed/3600, (elapsed/60)%60, elapsed%60];
+    }
     NSDictionary *report = [self jrcDesktopReport];
     [self jrcUpdateRate:report now:now rtt:measured ? (int)rtt : -1 jitter:measured ? (int)jitter : -1];
     [self jrcUpdatePrivacy:report[@"privacy"]];
@@ -559,7 +566,11 @@
     [_jrcScroll addSubview:pages];
     UIButton *leave = [self jrcButton:@"断开连接" icon:@"jr-log-out" action:@selector(jrcConfirmLeave)];
     leave.tintColor = UIColor.systemRedColor;
-    UIStackView *body = [self jrcStack:@[header, _jrcMode, _jrcSections, _jrcScroll, leave]];
+    _jrcIdentity = [self jrcLabel:nil style:UIFontTextStyleSubheadline];
+    _jrcIdentity.numberOfLines = 1;
+    _jrcIdentity.textColor = UIColor.secondaryLabelColor;
+    UIStackView *body = [self jrcStack:@[header, _jrcIdentity, _jrcMode, _jrcSections, _jrcScroll, leave]];
+    [body setCustomSpacing:0 afterView:header];
     body.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *container = _jrcPanel.contentView;
     [container addSubview:body];
