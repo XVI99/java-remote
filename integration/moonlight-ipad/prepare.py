@@ -107,6 +107,11 @@ def prepare(source):
     info = plistlib.loads(stock(plist_name).encode('utf-8'))
     info['CFBundleDisplayName'] = 'JavaRemote'
     info['CADisableMinimumFrameDurationOnPhone'] = True
+    info.pop('UIRequiresFullScreen', None)
+    info['UISupportedInterfaceOrientations~ipad'] = [
+        'UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown',
+        'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'
+    ]
     info['NSLocalNetworkUsageDescription'] = 'JavaRemote 通过已连接的 Tailscale 网络访问你的 Windows 主机。'
     info['NSBluetoothAlwaysUsageDescription'] = 'JavaRemote 在你开启控制后使用支持的蓝牙鼠标。'
     info['NSBluetoothPeripheralUsageDescription'] = info['NSBluetoothAlwaysUsageDescription']

@@ -100,6 +100,7 @@
 }
 
 - (void)jrcSignIn:(NSArray<UITextField *> *)fields remember:(BOOL)remember {
+    if (_jrcAccount || _selectedHost || _jrcAccountNote || fields.count != 2) return;
     NSString *name = JRCNormalize(fields[0].text);
     NSString *password = fields[1].text;
     fields[1].text = @"";
@@ -127,35 +128,14 @@
 }
 
 - (void)jrcAccountAction {
-    if (_selectedHost || (!_jrcAccount && _jrcAccountNote)) return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:_jrcAccount ? _jrcAccount.name : @"登录 JavaRemote"
-        message:_jrcAccount ? @"退出后将清除本机的登录凭据。" : @"请使用与 Windows 相同的账号和密码。添加设备时会验证双方身份。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    if (_jrcAccount) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"退出登录" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            if (!JRCWrite(@"account", nil)) { [self jrcAccountMessage:@"钥匙串不可用，未能退出登录。"]; return; }
-            [self jrcUseAccount:nil];
-        }]];
-    } else {
-        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"账号";
-            field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            field.autocorrectionType = UITextAutocorrectionTypeNo;
-            field.textContentType = UITextContentTypeUsername;
-        }];
-        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"密码";
-            field.secureTextEntry = YES;
-            field.textContentType = UITextContentTypePassword;
-        }];
-        NSArray *fields = alert.textFields;
-        [alert addAction:[UIAlertAction actionWithTitle:@"登录并记住" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            [self jrcSignIn:fields remember:YES];
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"仅本次登录" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            [self jrcSignIn:fields remember:NO];
-        }]];
-    }
+    if (_selectedHost) return;
+    if (!_jrcAccount) { [_jrcWorkbench accountAction]; return; }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:_jrcAccount.name
+        message:@"退出后将清除本机的登录凭据。" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"退出登录" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        if (!JRCWrite(@"account", nil)) { [self jrcAccountMessage:@"钥匙串不可用，未能退出登录。"]; return; }
+        [self jrcUseAccount:nil];
+    }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
