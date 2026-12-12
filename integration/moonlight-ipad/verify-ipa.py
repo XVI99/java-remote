@@ -21,6 +21,8 @@ def verify(path):
         check(meta['CFBundleIdentifier'] == 'io.javaremote.ipad.preview', 'wrong bundle')
         check(meta['CFBundleExecutable'] == 'JavaRemote' and meta['UIDeviceFamily'] == [2], 'not iPad only')
         check(meta['CFBundleSupportedPlatforms'] == ['iPhoneOS'], 'not device SDK')
+        check(not meta.get('UIRequiresFullScreen') and len(set(meta['UISupportedInterfaceOrientations~ipad'])) == 4,
+              'iPad layout does not support rotation')
         check(app + 'Assets.car' in names and app + 'Lucide-LICENSE.txt' in names, 'missing resources')
         binary = archive.read(app + 'JavaRemote')
         magic, cpu, _, kind, count = struct.unpack_from('<5I', binary)
@@ -35,7 +37,7 @@ def verify(path):
             offset += size
         check(platforms == [2], 'Mach-O is not built for iOS devices')
         for marker in (b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:',
-                       b'jrcStartStreamControls', b'jrcCopyRemoteText', b'jrcTogglePrivacy'):
+                       b'jrcStartStreamControls', b'jrcCopyRemoteText', b'jrcToggleTextSync', b'jrcTogglePrivacy', b'submitSignIn'):
             check(marker in binary, f'missing native implementation {marker!r}')
         print(f"Verified iPadOS {meta['MinimumOSVersion']}+, arm64, {meta['CFBundleIdentifier']}")
     return hashlib.sha256(path.read_bytes()).hexdigest()

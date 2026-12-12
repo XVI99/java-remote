@@ -158,7 +158,10 @@ def apply(files, edit):
     NSArray *_jrcScreens;
     NSString *_jrcScreenID;
     CGSize _jrcLastSize;
-    BOOL _jrcCopying;''')
+    BOOL _jrcCopying;
+    UISwitch *_jrcTextSync;
+    NSString *_jrcTextRevision;
+    JRDesktopClient *_jrcTextClient;''')
     edit(stream, '#include "JavaRemoteStreamControls.inc"', '#include "JavaRemoteDesktop.inc"\n#include "JavaRemoteStreamControls.inc"')
     edit(stream, '        [_scrollView addSubview:_streamView];', '''#if TARGET_OS_TV
         [_scrollView addSubview:_streamView];

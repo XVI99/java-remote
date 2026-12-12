@@ -86,6 +86,7 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '''- (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
     _jrcInactive = YES;
+    [self jrcStopTextSync];
     [self jrcSyncStreamInput];
 #endif''')
     edit(stream, '- (void)applicationDidBecomeActive:(NSNotification *)notification {',

@@ -137,44 +137,51 @@ static int JRHexValue(unichar c) {
 // The Windows service sends hexadecimal UTF-16LE chunks. Decode only after
 // reassembly so surrogate pairs can span a 32 KiB boundary.
 - (void)readChunk:(NSMutableData *)payload revision:(NSString *)revision size:(NSUInteger)size
-       completion:(void (^)(NSString *))completion {
+       previous:(NSString *)previous completion:(void (^)(NSString *, NSString *))completion {
     NSString *path = [NSString stringWithFormat:@"/jrc/clipboard?revision=%@&offset=%lu",
                       revision ?: @"0", (unsigned long)payload.length];
     [self readPath:path done:^(NSDictionary *part) {
         NSString *rev = part[@"revision"], *hex = part[@"data"], *total = part[@"bytes"];
-        if (![part[@"ok"] isEqual:@YES] || ![part[@"hasText"] isEqual:@YES] ||
+        if (![part[@"ok"] isEqual:@YES] ||
             ![part[@"encoding"] isEqual:@"utf-16le"] || ![hex isKindOfClass:NSString.class] ||
             ![rev isKindOfClass:NSString.class] || !rev.length || rev.length > 20 ||
             [rev rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location != NSNotFound ||
             ![total isKindOfClass:NSString.class] || total.longLongValue < 0 ||
             ![part[@"offset"] isEqual:@(payload.length).stringValue]) {
-            completion(nil);
+            completion(nil, nil);
             return;
         }
         NSUInteger bytes = revision ? size : (NSUInteger)total.longLongValue;
         if ((revision && ![revision isEqualToString:rev]) || ![total isEqual:@(bytes).stringValue] ||
             (bytes & 1) || payload.length > bytes || hex.length != 2 * MIN((NSUInteger)32768, bytes - payload.length)) {
-            completion(nil);
+            completion(nil, nil);
+            return;
+        }
+        // When enabling automatic sync, remember the current revision without
+        // overwriting the iPad clipboard. Only subsequent copies are delivered.
+        if (![part[@"hasText"] isEqual:@YES] ||
+            (!revision && previous && (!previous.length || [rev isEqual:previous]))) {
+            completion(nil, rev);
             return;
         }
         uint8_t buffer[32768];
         for (NSUInteger i = 0; i < hex.length; i += 2) {
             int hi = JRHexValue([hex characterAtIndex:i]), lo = JRHexValue([hex characterAtIndex:i+1]);
-            if (hi < 0 || lo < 0) { completion(nil); return; }
+            if (hi < 0 || lo < 0) { completion(nil, nil); return; }
             buffer[i/2] = (uint8_t)((hi << 4) | lo);
         }
         NSUInteger available = os_proc_available_memory();
-        if (available && available < MAX(4 * 1024 * 1024, payload.length * 2)) { completion(nil); return; }
+        if (available && available < MAX(4 * 1024 * 1024, payload.length * 2)) { completion(nil, nil); return; }
         [payload appendBytes:buffer length:hex.length / 2];
         if (payload.length == bytes) {
-            completion([[NSString alloc] initWithData:payload encoding:NSUTF16LittleEndianStringEncoding]);
+            completion([[NSString alloc] initWithData:payload encoding:NSUTF16LittleEndianStringEncoding], rev);
         } else {
-            [self readChunk:payload revision:rev size:bytes completion:completion];
+            [self readChunk:payload revision:rev size:bytes previous:previous completion:completion];
         }
     }];
 }
 
-- (void)readText:(void (^)(NSString *))completion {
-    [self readChunk:[NSMutableData data] revision:nil size:0 completion:completion];
+- (void)readTextSince:(NSString *)previous completion:(void (^)(NSString *, NSString *))completion {
+    [self readChunk:[NSMutableData data] revision:nil size:0 previous:previous completion:completion];
 }
 @end

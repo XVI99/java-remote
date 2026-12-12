@@ -8,7 +8,7 @@
 - (void)startReport;
 - (NSArray *)initialScreens;
 - (NSDictionary *)latestReport;
-- (void)readText:(void (^)(NSString *))completion;
+- (void)readTextSince:(NSString *)previous completion:(void (^)(NSString *, NSString *))completion;
 - (void)close;
 @end
 

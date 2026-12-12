@@ -181,6 +181,10 @@
 
 - (void)jrcChangeMode {
     _jrcWatchOnly = _jrcMode.selectedSegmentIndex == 1;
+    if (_jrcWatchOnly) {
+        _jrcTextSync.on = NO;
+        [self jrcStopTextSync];
+    }
     [NSUserDefaults.standardUserDefaults setBool:_jrcWatchOnly forKey:@"JRWatchOnly"];
     [self jrcSyncStreamInput];
     [self jrcUpdateStats];
@@ -339,7 +343,7 @@
     NSDictionary *report = [self jrcDesktopReport];
     [self jrcUpdateRate:report now:now rtt:measured ? (int)rtt : -1 jitter:measured ? (int)jitter : -1];
     [self jrcUpdatePrivacy:report[@"privacy"]];
-    _jrcKeyboard.enabled = _jrcCopy.enabled = _jrcPaste.enabled = !_jrcWatchOnly;
+    _jrcTextSync.enabled = _jrcKeyboard.enabled = _jrcCopy.enabled = _jrcPaste.enabled = !_jrcWatchOnly;
     _jrcDisplay.enabled = [report[@"displays"] count] > 1;
     _jrcHandle.accessibilityValue = _jrcWatchOnly ? @"观看模式" : @"控制模式";
     _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor;
@@ -465,12 +469,16 @@
     [_jrcTransparency addTarget:self action:@selector(jrcStatsChanged) forControlEvents:UIControlEventValueChanged];
     _jrcDisplay = [self jrcButton:@"切换显示器" icon:@"jr-monitor" action:@selector(jrcSwitchDisplay:)];
     _jrcKeyboard = [self jrcButton:@"打开键盘" icon:@"jr-keyboard" action:@selector(jrcShowKeyboard)];
+    _jrcTextSync = [self jrcSwitch:@"自动接收新复制的文本" on:NO action:@selector(jrcToggleTextSync)];
     _jrcCopy = [self jrcButton:@"复制远端文本" icon:@"jr-clipboard" action:@selector(jrcRequestCopy)];
     _jrcPaste = [self jrcButton:@"将 iPad 文本粘贴到远端" icon:@"jr-clipboard" action:@selector(jrcPasteLocal)];
     return [self jrcStack:@[
         [self jrcRow:@"显示详细网络状态" icon:@"jr-activity" control:_jrcStats],
         [self jrcRow:@"背景透明度" icon:@"jr-eye" control:_jrcAlphaValue], _jrcTransparency,
-        _jrcDisplay, _jrcKeyboard, _jrcCopy, _jrcPaste,
+        _jrcDisplay, _jrcKeyboard,
+        [self jrcRow:@"自动接收新复制的文本" icon:@"jr-clipboard" control:_jrcTextSync],
+        [self jrcLabel:@"仅本次控制期间生效。电脑新复制的文本会替换 iPad 剪贴板内容。" style:UIFontTextStyleFootnote],
+        _jrcCopy, _jrcPaste,
         [self jrcLabel:@"三指轻点可切换键盘。观看模式下，键盘、鼠标和剪贴板均停用。" style:UIFontTextStyleFootnote]
     ]];
 }

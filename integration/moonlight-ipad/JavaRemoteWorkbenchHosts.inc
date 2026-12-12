@@ -18,7 +18,7 @@
     settings.didSave = ^{ [weakSelf updateHosts]; };
     UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:settings];
     sheet.modalPresentationStyle = UIModalPresentationFormSheet;
-    sheet.preferredContentSize = CGSizeMake(510, 550);
+    sheet.preferredContentSize = CGSizeMake(510, UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory) ? 640 : 464);
     [self presentViewController:sheet animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
 }
 

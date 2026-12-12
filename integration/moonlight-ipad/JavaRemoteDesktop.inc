@@ -62,6 +62,7 @@
 }
 
 - (void)jrcEndDesktop {
+    [self jrcStopTextSync];
     [_jrcDesktop close];
     _jrcDesktop = nil;
     _jrcCopying = NO;
@@ -79,30 +80,56 @@
         [self jrcPositionDesktop];
     }
     [_jrcDesktop startReport];
+    if (_jrcTextSync.on && !_jrcWatchOnly) [self jrcReadClipboard:YES];
+}
+
+- (void)jrcStopTextSync {
+    [_jrcTextClient close];
+    _jrcTextClient = nil;
+    _jrcCopying = NO;
+    _jrcTextRevision = nil;
+}
+
+- (void)jrcToggleTextSync {
+    [self jrcStopTextSync];
+    if (_jrcTextSync.on) [self jrcReadClipboard:YES];
 }
 
 - (void)jrcCopyRemoteText {
+    if (_jrcCopying) [self jrcStopTextSync];
+    [self jrcReadClipboard:NO];
+}
+
+- (void)jrcReadClipboard:(BOOL)automatic {
     if (!_jrcReady || _jrcClosing || _jrcInactive || _jrcWatchOnly || _jrcCopying || !_jrcDesktop) return;
+    if (!_jrcTextClient) {
+        StreamConfiguration *config = self.streamConfig;
+        _jrcTextClient = [[JRDesktopClient alloc] initWithAddress:config.host httpsPort:config.httpsPort serverCert:config.serverCert];
+    }
+    if (!_jrcTextClient) return;
     _jrcCopying = YES;
     NSInteger before = UIPasteboard.generalPasteboard.changeCount;
-    JRDesktopClient *client = _jrcDesktop;
+    JRDesktopClient *client = _jrcTextClient;
     __weak typeof(self) weakSelf = self;
-    [client readText:^(NSString *text) {
+    [client readTextSince:automatic ? (_jrcTextRevision ?: @"") : nil completion:^(NSString *text, NSString *revision) {
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
-            if (!owner || client != owner->_jrcDesktop) return;
+            if (!owner || client != owner->_jrcTextClient) return;
             owner->_jrcCopying = NO;
             if (!owner->_jrcReady || owner->_jrcClosing || owner->_jrcInactive || owner->_jrcWatchOnly) return;
+            if (automatic && !owner->_jrcTextSync.on) return;
+            if (revision.length) owner->_jrcTextRevision = revision;
             BOOL copied = text != nil && UIPasteboard.generalPasteboard.changeCount == before;
             if (copied) {
                 [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text": text}]
                     options:@{UIPasteboardOptionLocalOnly: @YES}];
             }
+            if (automatic) return;
             NSString *status = copied ? @"已复制到 iPad" : @"未复制，请重试";
             UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, status);
             if (!owner->_jrcPanel.hidden) {
                 UIButton *button = owner->_jrcCopy;
-                NSString *original = button.currentTitle;
+                NSString *original = @"复制远端文本";
                 [button setTitle:status forState:UIControlStateNormal];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1600 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                     [button setTitle:original forState:UIControlStateNormal];
