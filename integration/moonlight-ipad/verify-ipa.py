@@ -19,11 +19,11 @@ def verify(path):
         names = archive.namelist()
         check(len({n.casefold() for n in names}) == len(names) and archive.testzip() is None, 'corrupt archive')
         for name in names:
-            path = Path(name)
-            check((name == "Payload/" or name.startswith(app)) and ".." not in path.parts
-                  and "\\" not in name and path.suffix.lower() not in {
+            member = Path(name)
+            check((name == "Payload/" or name.startswith(app)) and ".." not in member.parts
+                  and "\\" not in name and member.suffix.lower() not in {
                       ".pfx",".p12",".pem",".key",".crt",".mobileprovision",".log",".ini",".sqlite",".db",".dmp"
-                  } and path.name.lower() not in {"credentials.json", "sunshine-state.json", "devices.json", ".env"},
+                  } and member.name.lower() not in {"credentials.json", "sunshine-state.json", "devices.json", ".env"},
                   "non-application file in package")
             data = archive.read(name)
             check(not re.search(rb"-----BEGIN (?:EC |RSA |OPENSSH )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}",data)
