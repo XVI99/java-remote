@@ -1,5 +1,5 @@
 // Included once before MainFrameViewController's implementation.
-#import "../giantsRemoteAccountCrypto.h"
+#import "../JavaRemoteAccountCrypto.h"
 #import <CommonCrypto/CommonKeyDerivation.h>
 #import <limits.h>
 #import <arpa/inet.h>

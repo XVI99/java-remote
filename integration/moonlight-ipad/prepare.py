@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from pathlib import Path
 import plistlib
+import posixpath
 import re
 import shutil
 import desktop_overlay
@@ -23,6 +24,21 @@ DEPENDENCIES = {
 }
 PROJECT = 'Moonlight.xcodeproj'
 TARGET = 'FB290CED19B2C406004C83CF'
+
+
+def validate_overlay_imports(files):
+    # Check against the exact generated paths (also on case-insensitive hosts).
+    # Upstream SDK headers are resolved by Xcode, local overlay imports must not be.
+    pattern = re.compile(r'^\s*#(?:include|import)\s+"([^"]+)"', re.MULTILINE)
+    for name, content in files.items():
+        if not name.endswith(('.m', '.h', '.inc', '.c', '.mm')):
+            continue
+        for target in pattern.findall(content):
+            if not posixpath.basename(target).lower().startswith(('javaremote', 'giantsremote')):
+                continue
+            location = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            if location not in files:
+                raise ValueError(f'{name}: unresolved overlay import {target}')
 
 
 def replace_once(text, old, new):
@@ -186,6 +202,7 @@ def prepare(source):
             raise ValueError(f'Unexpected connectivity checks in {name}')
 
     files['Limelight/Network/JavaRemoteDiscovery.inc'] = (HERE / 'JavaRemoteDiscovery.inc').read_text(encoding='utf-8')
+    validate_overlay_imports(files)
     for name, content in files.items():
         destination = source / name
         destination.parent.mkdir(parents=True, exist_ok=True)
