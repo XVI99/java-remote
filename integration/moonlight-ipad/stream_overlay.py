@@ -1,0 +1,242 @@
+"""Wire the native iPad stream controls into the locked Moonlight sources."""
+
+from pathlib import Path
+from textwrap import dedent, indent
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def apply(files, stock, edit):
+    for name in ('JavaRemoteStreamRate.inc', 'JavaRemoteStreamControls.inc'):
+        files[f'Limelight/ViewControllers/{name}'] = (HERE / name).read_text(encoding='utf-8')
+    stream = 'Limelight/ViewControllers/StreamFrameViewController.m'
+    edit(stream, '#include <Limelight.h>', '''#include <Limelight.h>
+#if !TARGET_OS_TV
+#include "JavaRemoteStreamRate.inc"
+extern int LiJavaRemoteRateSupported(void);
+extern int LiSendJavaRemoteRate(uint16_t permille);
+extern uint32_t LiJavaRemoteLossReport(void);
+extern int LiSendJavaRemotePrivacyRequest(int enabled);
+#endif''')
+    edit(stream, '    UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;', '''    UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
+    BOOL _jrcClosing, _jrcReady, _jrcWatchOnly, _jrcInputConfigured, _jrcInactive, _jrcPopEnabled, _jrcEnded;
+    BOOL _jrcDragging, _jrcFolded, _jrcPoor, _jrcRateSupported, _jrcRateFailed;
+    UIRectEdge _jrcEdge;
+    CGFloat _jrcFraction;
+    JRStreamRate _jrcRate;
+    NSTimer *_jrcFoldTimer;
+    UIButton *_jrcHandle, *_jrcKeyboard, *_jrcDisplay, *_jrcCopy, *_jrcPaste;
+    UIView *_jrcBackdrop, *_jrcHUD;
+    UIVisualEffectView *_jrcPanel;
+    UIScrollView *_jrcScroll;
+    UISegmentedControl *_jrcMode, *_jrcSections, *_jrcPresets;
+    NSArray<UIStackView *> *_jrcPages;
+    UISwitch *_jrcAuto, *_jrcStats, *_jrcPrivacy;
+    UISlider *_jrcBitrate, *_jrcTransparency;
+    UILabel *_jrcRateValue, *_jrcRateHint, *_jrcFormat, *_jrcPrivacyInfo, *_jrcAlphaValue;
+    UILabel *_jrcHUDPrimary, *_jrcHUDDetail;
+    NSString *_jrcPrivacyNotice;
+    CFTimeInterval _jrcPrivacyDeadline;
+    BOOL _jrcRequestOn;''')
+    edit(stream, '    _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];',
+         '''#if TARGET_OS_TV
+    _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
+#else
+    _jrcWatchOnly = [NSUserDefaults.standardUserDefaults boolForKey:@"JRWatchOnly"];
+    _jrcPopEnabled = self.navigationController.interactivePopGestureRecognizer.enabled;
+    self.navigationController.interactivePopGestureRecognizer.enabled = NO;
+#endif''')
+    edit(stream, '    [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];',
+         '''#if TARGET_OS_TV
+    [_streamView setupStreamView:_controllerSupport interactionDelegate:self config:self.streamConfig];
+#else
+    _streamView.userInteractionEnabled = NO;
+    _streamView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+#endif''')
+    edit(stream, '    _exitSwipeRecognizer.delaysTouchesBegan = NO;', '    _exitSwipeRecognizer.delaysTouchesBegan = YES;')
+    edit(stream, '    [_tipLabel setText:@"Tip: Swipe from the left edge to disconnect from your PC"];',
+         '    [_tipLabel setText:@"轻点悬浮按钮打开控制中心，向右轻扫左边缘可退出"];')
+    edit(stream, '    [self.view addSubview:_tipLabel];\n}', '''    [self.view addSubview:_tipLabel];
+#if !TARGET_OS_TV
+    _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self jrcAddStreamControls];
+#endif
+}
+
+#if !TARGET_OS_TV
+#include "JavaRemoteStreamControls.inc"
+#endif''')
+    edit(stream, '    if (parent == nil) {\n        [_controllerSupport cleanup];',
+         '''    if (parent == nil) {
+#if !TARGET_OS_TV
+        [self jrcStopStreamControls];
+        self.navigationController.interactivePopGestureRecognizer.enabled = _jrcPopEnabled;
+#endif
+        [_controllerSupport cleanup];''')
+    edit(stream, '- (void) returnToMainFrame {', '''- (void) returnToMainFrame {
+#if !TARGET_OS_TV
+    if (_jrcClosing) return;
+    [self jrcStopStreamControls];
+    if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
+#endif''')
+    edit(stream, '- (void)applicationWillResignActive:(NSNotification *)notification {',
+         '''- (void)applicationWillResignActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    _jrcInactive = YES;
+    [self jrcSyncStreamInput];
+#endif''')
+    edit(stream, '- (void)applicationDidBecomeActive:(NSNotification *)notification {',
+         '''- (void)applicationDidBecomeActive:(NSNotification *)notification {
+#if !TARGET_OS_TV
+    _jrcInactive = NO;
+    [self jrcSyncStreamInput];
+#endif''')
+    for start in ('- (void)edgeSwiped {', '- (void) streamExitRequested {'):
+        original = stock(stream)
+        fragment = original[original.index(start):original.index('\n}', original.index(start))]
+        edit(stream, fragment, start + '''
+#if TARGET_OS_TV
+    [self returnToMainFrame];
+#else
+    ''' + ('if (_exitSwipeRecognizer.state == UIGestureRecognizerStateEnded) ' if 'edgeSwiped' in start else '') +
+             '''[self jrcConfirmLeave];
+#endif''')
+    edit(stream, '        if (self->_settings.statsOverlay) {', '        if (TARGET_OS_TV && self->_settings.statsOverlay) {')
+    edit(stream, '- (void)connectionStatusUpdate:(int)status {', '''- (void)connectionStatusUpdate:(int)status {
+#if !TARGET_OS_TV
+    dispatch_async(dispatch_get_main_queue(), ^{ self->_jrcPoor = (status == CONN_STATUS_POOR); });
+    return;
+#endif''')
+    edit(stream, '''- (void) videoContentShown {
+    [_spinner stopAnimating];
+    [self.view setBackgroundColor:[UIColor blackColor]];
+}''', '''- (void) videoContentShown {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_spinner stopAnimating];
+        self.view.backgroundColor = UIColor.blackColor;
+#if !TARGET_OS_TV
+        if (!self->_jrcEnded && !self->_jrcClosing && !self->_jrcReady) [self jrcStartStreamControls];
+#endif
+    });
+}''')
+    edit(stream, '    return [GCMouse mice].count > 0;', '    return NO; // Use UIKit pointer routing on iPad.')
+    # Termination callbacks run off the main thread. Stop polling before showing
+    # a terminal error, even if a disconnect confirmation / display sheet is open.
+    for start in ('- (void)connectionTerminated:', '- (void) stageFailed:', '- (void) launchFailed:'):
+        original = stock(stream)
+        first = original.index(start)
+        last = original.index('        // Allow the display to go to sleep now', first)
+        fragment = original[first:last]
+        edit(stream, fragment, fragment + '''#if !TARGET_OS_TV
+        if (self->_jrcClosing) return;
+        [self jrcSuspendStreamControls];
+        if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
+#endif
+''')
+
+    manager = 'Limelight/Stream/StreamManager'
+    stat_method = '- (BOOL)jrcVideoStats:(video_stats_t *)stats codec:(NSString **)codec'
+    edit(manager + '.h', '- (NSString*) getStatsOverlayText;', '- (NSString*) getStatsOverlayText;\n' + stat_method + ';')
+    edit(manager + '.m', '- (NSString*) getStatsOverlayText {', stat_method + ''' {
+    if (![_connection getVideoStats:stats]) return NO;
+    *codec = [_connection getActiveCodecName];
+    return YES;
+}
+
+- (NSString*) getStatsOverlayText {''')
+    edit(manager + '.m', '        VideoDecoderRenderer* renderer = ', '        if (self.cancelled) return;\n        VideoDecoderRenderer* renderer = ')
+    edit(manager + '.m', '    [_connection terminate];', '''    // The control-stream telemetry getters are valid only until
+    // LiStopConnection. Queue shutdown behind the main-thread UI teardown.
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self stopStream]; });
+        return;
+    }
+    if (self.cancelled) return;
+    [self cancel];
+    [_connection cancel];
+    [_connection terminate];''')
+    edit(manager + '.m', '    id<ConnectionCallbacks> _callbacks;', '    __weak id<ConnectionCallbacks> _callbacks;')
+    edit('Limelight/Stream/VideoDecoderRenderer.m', '    id<ConnectionCallbacks> _callbacks;',
+         '    __weak id<ConnectionCallbacks> _callbacks;')
+    edit('Limelight/Stream/Connection.m', 'static id<ConnectionCallbacks> _callbacks;',
+         'static __weak id<ConnectionCallbacks> _callbacks;')
+    edit('Limelight/Input/AbsoluteTouchHandler.m', '    StreamView* view;', '    __weak StreamView* view;')
+    edit('Limelight/Input/RelativeTouchHandler.m', '    UIView* view;', '    __weak UIView* view;')
+    patch_input(stock, edit)
+
+
+def patch_input(stock, edit):
+    view = 'Limelight/Input/StreamView.m'
+    contents = stock(view)
+    edit('Limelight/Input/StreamView.h', '- (void) showOnScreenControls;', '''- (void) showOnScreenControls;
+- (void)jrcToggleKeyboard;
+- (void)jrcSuspendInput;''')
+    edit(view, '    NSMutableSet* keysDown;', '''    NSMutableSet* keysDown;
+    NSMutableDictionary<NSNumber *, UIPress *> *heldKeys;''')
+    edit(view, '    keysDown = [[NSMutableSet alloc] init];',
+         '    heldKeys = [NSMutableDictionary dictionary];\n    keysDown = [[NSMutableSet alloc] init];')
+    # UIKit hit testing routes mouse / trackpad events between the desktop and
+    # floating controls. Do not subscribe to process-wide gamepad or X1 events.
+    begin = contents.index('    onScreenControls = [[OnScreenControls alloc]')
+    end = contents.index('    if (@available(iOS 13.4, *)) {', begin)
+    edit(view, contents[begin:end], '    // UIKit handles desktop pointers on iPad.\n')
+    edit(view, '    x1mouse = [[X1Mouse alloc] init];', '#if TARGET_OS_TV\n    x1mouse = [[X1Mouse alloc] init];')
+    edit(view, '        [x1mouse start];\n    }', '        [x1mouse start];\n    }\n#endif')
+    for result, spaces in (('YES', 12), ('', 12), ('nil', 4)):
+        guard = indent('''if (@available(iOS 14.0, *)) {
+    if ([GCMouse current] != nil) {
+        // We'll handle this with GCMouse. Do nothing here.
+        return''' + (f' {result}' if result else '') + ''';
+    }
+}''', ' ' * spaces)
+        edit(view, guard, '    if (!self.userInteractionEnabled) return nil;' if result == 'nil' else '')
+    # Reuse the stock keyboard's complete accessory row from both the gesture
+    # and the explicit button, maintaining just one input field and responder.
+    start = contents.index('        if ([[event allTouches] count] == 3) {')
+    end = contents.index('\n        }\n    }\n}', start)
+    keyboard = indent(dedent(contents[contents.index('            if (isInputingText)', start):end]
+                             .replace('\n#', '\n            #')), '    ')
+    edit(view, contents[start:end + len('\n        }\n    }\n}')], '''        if ([[event allTouches] count] == 3) [self jrcToggleKeyboard];
+    }
+}
+
+- (void)jrcToggleKeyboard {
+    if (!self.userInteractionEnabled) return;
+''' + keyboard + '''
+}
+
+- (void)jrcSuspendInput {
+    if (!self.userInteractionEnabled) return;
+    [keyInputField resignFirstResponder];
+    [self resignFirstResponder];
+    [interactionTimer invalidate];
+    interactionTimer = nil;
+    [interactionDelegate userInteractionEnded];
+    for (UIPress *press in heldKeys.allValues) [KeyboardSupport sendKeyEventForPress:press down:NO];
+    [heldKeys removeAllObjects];
+    [touchHandler touchesCancelled:[NSSet set] withEvent:nil];
+    if (lastMouseButtonMask) {
+        for (int i = BUTTON_LEFT; i <= BUTTON_X2; i++) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i);
+        lastMouseButtonMask = 0;
+    }
+    self.userInteractionEnabled = NO;
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self pressesEnded:presses withEvent:event];
+}''')
+    edit(view, '    id<UserInteractionDelegate> interactionDelegate;', '    __weak id<UserInteractionDelegate> interactionDelegate;')
+    for state, down in (('Began', 'YES'), ('Ended', 'NO')):
+        anchor = f'- (void)presses{state}:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {{'
+        edit(view, anchor, anchor + '\n    if (!self.userInteractionEnabled) return;')
+        command = f'            if ([KeyboardSupport sendKeyEventForPress:press down:{down}]) {{'
+        edit(view, command, command + '''
+                NSNumber *key = press.key ? @(press.key.keyCode) : @(-1 - (NSInteger)press.type);
+                ''' + ('heldKeys[key] = press;' if down == 'YES' else '[heldKeys removeObjectForKey:key];'))
+    edit(view, '- (void)textFieldDidEndEditing:(UITextField *)textField {', '''- (void)textFieldDidEndEditing:(UITextField *)textField {
+    isInputingText = false;''')
+    edit(view, '    NSString* inputText = textField.text;', '''    if (!self.userInteractionEnabled || textField.markedTextRange) return;
+    NSString* inputText = textField.text;''')
+    edit(view, '- (BOOL)canBecomeFirstResponder {\n    return YES;', '- (BOOL)canBecomeFirstResponder {\n    return self.userInteractionEnabled;')
+    edit(view, '    NSString *charset = ', '    if (!self.userInteractionEnabled) return @[];\n    NSString *charset = ')

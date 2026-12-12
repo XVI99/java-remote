@@ -1,0 +1,29 @@
+name: JavaRemote iPad
+on:
+  push:
+    branches: ['ipad-build-*']
+permissions:
+  contents: read
+jobs:
+  ipad:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare reviewed iOS client
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 integration/moonlight-ipad/fetch-upstream.py
+          python3 integration/moonlight-ipad/prepare.py
+      - name: Build and validate device package
+        run: bash tools/moonlight-ipad-build-src/build-ios.sh --unsigned dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JavaRemote-iPad
+          path: dist/JavaRemote-iPad.ipa*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
