@@ -40,7 +40,27 @@
     _scrollView.contentSize = host;
     CGRect canvas = JRCanvas(_jrcScreens);
     CGRect selected = canvas;
-    if (!CGRectIsNull(canvas)) {
+    NSString *key = self.streamConfig.jrScreenKey;
+    if (key.length) {
+        NSDictionary *match = nil;
+        if (!CGRectIsNull(canvas)) {
+            for (NSDictionary *tile in _jrcScreens) {
+                if ([tile[@"screenKey"] isEqual:key] &&
+                    [JRDisplayKey(_jrcScreens,tile[@"id"]) isEqual:key]) match = tile;
+            }
+        }
+        if (!match) {
+            _jrcViewport.hidden = YES;
+            _jrcLayoutReady = NO;
+            [self jrcSendSessionMode];
+            [self jrcSyncStreamInput];
+            [self jrcWaitForLayout];
+            return;
+        }
+        _jrcScreenID = match[@"id"];
+        _jrcDisplay.accessibilityValue = match[@"name"];
+        canvas = selected = JRDisplayRect(match);
+    } else if (!CGRectIsNull(canvas)) {
         NSDictionary *active = _jrcScreens.firstObject;
         for (NSDictionary *tile in _jrcScreens) {
             if ([tile[@"id"] isEqual:_jrcScreenID]) active = tile;
@@ -74,8 +94,72 @@
     }
 }
 
+- (BOOL)jrcCanChangeStream {
+    NSDictionary *privacy = _jrcDesktop.latestReport[@"privacy"];
+    if (!privacy || _jrcPrivacyDeadline || _jrcPrivacy.on) return NO;
+    NSString *phase = privacy[@"phase"];
+    // Without a grant the host reports "unknown", also in view-only mode.
+    if ([phase isEqual:@"off"] || [phase isEqual:@"failed"]) return YES;
+    return ![privacy[@"authorized"] boolValue] && [phase isEqual:@"unknown"];
+}
+
+- (void)jrcReplaceDisplay:(NSDictionary *)tile {
+    if (_jrcInactive || _jrcClosing || !_jrcReady || !_jrcLayoutReady) return;
+    UINavigationController *nav = self.navigationController;
+    NSString *key = JRDisplayKey(_jrcScreens, tile[@"id"]);
+    if (nav.topViewController != self || !key.length || [key isEqual:self.streamConfig.jrScreenKey]) return;
+    // Negotiating a new canvas releases the existing privacy lease. Never
+    // trigger that automatically while privacy is on or its state is unknown.
+    if (![self jrcCanChangeStream]) {
+        _jrcPrivacyInfo.text = @"请先确认隐私屏已关闭，再切换显示屏。";
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, _jrcPrivacyInfo.text);
+        return;
+    }
+    StreamConfiguration *current = self.streamConfig;
+    StreamConfiguration *next = [StreamConfiguration new];
+    next.jrHostName = current.jrHostName;
+    next.jrScreens = _jrcScreens;
+    next.jrScreenKey = key;
+    next.host = current.host;
+    next.httpsPort = current.httpsPort;
+    next.serverCert = current.serverCert;
+    next.appID = current.appID;
+    next.appName = current.appName;
+    next.frameRate = current.frameRate;
+    next.bitRate = current.bitRate;
+    next.gamepadMask = current.gamepadMask;
+    next.optimizeGameSettings = current.optimizeGameSettings;
+    next.playAudioOnPC = current.playAudioOnPC;
+    next.swapABXYButtons = current.swapABXYButtons;
+    next.audioConfiguration = current.audioConfiguration;
+    next.supportedVideoFormats = current.supportedVideoFormats;
+    next.multiController = current.multiController;
+    next.useFramePacing = current.useFramePacing;
+    TemporarySettings *settings = [[DataManager new] getSettings];
+    CGSize size = JRStreamRaster(_jrcScreens, CGSizeMake(settings.width.intValue,settings.height.intValue), key);
+    next.width = (int)size.width;
+    next.height = (int)size.height;
+    // Recreate the input and decoder owners together. The next stream manager
+    // generates fresh session keys and verifies the same paired certificate.
+    [self jrcStopStreamControls];
+    [_streamMan stopStream];
+    [self updatePreferredDisplayMode:NO];
+    StreamFrameViewController *replacement = [StreamFrameViewController new];
+    replacement.streamConfig = next;
+    NSMutableArray *controllers = [nav.viewControllers mutableCopy];
+    controllers[controllers.count - 1] = replacement;
+    [nav setViewControllers:controllers animated:NO];
+}
+
 - (void)jrcChooseDisplay:(UIView *)source {
     if (self.presentedViewController || _jrcScreens.count < 2) return;
+    if (self.streamConfig.jrScreenKey.length && ![self jrcCanChangeStream]) {
+        UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"暂时无法切换显示屏"
+            message:@"切换需要重新建立视频连接，请先在控制中心确认隐私屏已关闭。" preferredStyle:UIAlertControllerStyleAlert];
+        [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:notice animated:YES completion:nil];
+        return;
+    }
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择显示屏" message:nil
         preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSDictionary *tile in _jrcScreens) {
@@ -83,6 +167,11 @@
             (unsigned long)[_jrcScreens indexOfObject:tile] + 1, tile[@"name"],
             [tile[@"id"] isEqual:_jrcScreenID] ? @"  · 当前" : @""];
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            if (self->_jrcClosing || self->_jrcInactive) return;
+            if (self.streamConfig.jrScreenKey.length && ![tile[@"id"] isEqual:self->_jrcScreenID]) {
+                [self jrcReplaceDisplay:tile];
+                return;
+            }
             self->_jrcScreenID = tile[@"id"];
             [self jrcPositionDesktop];
             [self jrcClosePanel];

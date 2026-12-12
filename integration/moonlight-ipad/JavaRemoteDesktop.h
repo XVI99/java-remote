@@ -1,4 +1,8 @@
 #pragma once
+#if defined(JR_LAYOUT_TEST)
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#else
 #import "HttpManager.h"
 #import "Utils.h"
 #import <Security/Security.h>
@@ -11,6 +15,7 @@
 - (void)readTextSince:(NSString *)previous scope:(NSString *)scope completion:(void (^)(NSString *, NSString *))completion;
 - (void)close;
 @end
+#endif
 
 // The same canvas rules as StreamPolicy::raster. Reject malformed or overlapping
 // tiles before using peer coordinates for the viewport and absolute input.
@@ -54,4 +59,40 @@ static inline CGSize JRRaster(NSArray *screens, CGSize requested) {
         scale = MAX(scale, MIN(1., fit));
     }
     return CGSizeMake(2 * ceil(canvas.size.width * scale / 2), 2 * ceil(canvas.size.height * scale / 2));
+}
+
+// A key is not a credential or a device name. Only forward a canonical uint64
+// from a complete, unambiguous layout delivered by the pinned HTTPS peer.
+static inline NSString *JRDisplayKey(NSArray *screens, NSString *identifier) {
+    if (CGRectIsNull(JRCanvas(screens)) || screens.count<2) return nil;
+    NSMutableSet *keys = [NSMutableSet set];
+    NSString *selected = nil;
+    for (NSDictionary *tile in screens) {
+        NSString *key = tile[@"screenKey"];
+        if (![key isKindOfClass:NSString.class] || key.length<1 || key.length>20 ||
+            [key hasPrefix:@"0"] || [keys containsObject:key]) return nil;
+        uint64_t value = 0;
+        for (NSUInteger i=0; i<key.length; i++) {
+            unichar ch = [key characterAtIndex:i];
+            if (ch<'0' || ch>'9') return nil;
+            uint64_t digit = ch-'0';
+            if (value > (UINT64_MAX-digit)/10) return nil;
+            value = value*10 + digit;
+        }
+        [keys addObject:key];
+        if (identifier ? [tile[@"id"] isEqual:identifier] : !selected) selected = key;
+    }
+    return selected;
+}
+
+static inline CGSize JRStreamRaster(NSArray *screens, CGSize requested, NSString *key) {
+    if (!key || CGRectIsNull(JRCanvas(screens))) return JRRaster(screens, requested);
+    for (NSDictionary *tile in screens) {
+        if (![tile[@"screenKey"] isEqual:key]) continue;
+        CGSize size = JRDisplayRect(tile).size;
+        CGFloat fit = MIN(1., MIN(requested.width/MAX(size.width,size.height),
+                                  requested.height/MIN(size.width,size.height)));
+        return CGSizeMake(2*ceil(size.width*fit/2), 2*ceil(size.height*fit/2));
+    }
+    return JRRaster(screens, requested);
 }

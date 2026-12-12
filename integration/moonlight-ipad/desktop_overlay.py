@@ -152,7 +152,24 @@ def apply(files, edit):
                 self->_jrcLaunchScreens = nil;''')
     edit('Limelight/Stream/StreamConfiguration.h', '@property NSString* host;', '''@property NSString* host;
 @property (nonatomic, copy) NSArray *jrScreens;
+@property (nonatomic, copy) NSString *jrScreenKey;
 @property (nonatomic, copy) NSString *jrHostName;''')
+    edit('Limelight/Network/HttpManager.m', '    // This blocks while the app is launching',
+         """#if !TARGET_OS_TV
+    if (config.jrScreenKey.length) {
+        urlString = [urlString stringByAppendingFormat:@"&jrcScreen=%@", config.jrScreenKey];
+    }
+#endif
+    // This blocks while the app is launching""")
+    for response in ('launchResp', 'resumeResp'):
+        selected = f'    *sessionUrl = [{response} getStringTag:@"sessionUrl0"];'
+        edit('Limelight/Stream/StreamManager.m', selected, f"""#if !TARGET_OS_TV
+    if (_config.jrScreenKey.length && ![[{response} getStringTag:@"jrcScreen"] isEqual:_config.jrScreenKey]) {{
+        [_callbacks launchFailed:@"显示屏已经变化，请重新选择设备。"];
+        return NO;
+    }}
+#endif
+""" + selected)
     # Account-based discovery does not populate the Moonlight codec flags.
     # Reuse the serverinfo already fetched by StreamManager before starting RTSP.
     info = '    // Only perform this check on GFE (as indicated by MJOLNIR in state value)'
@@ -179,7 +196,8 @@ def apply(files, edit):
 #if !TARGET_OS_TV
     _streamConfig.jrHostName = app.host.name;
     _streamConfig.jrScreens = _jrcLaunchScreens;
-    CGSize raster = JRRaster(_jrcLaunchScreens, CGSizeMake(_streamConfig.width, _streamConfig.height));
+    _streamConfig.jrScreenKey = JRDisplayKey(_jrcLaunchScreens, nil);
+    CGSize raster = JRStreamRaster(_jrcLaunchScreens, CGSizeMake(_streamConfig.width, _streamConfig.height), _streamConfig.jrScreenKey);
     if ((raster.width <= 4096 && raster.height <= 4096) ||
         VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
         _streamConfig.width = (int)raster.width;

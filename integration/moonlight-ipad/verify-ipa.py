@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import plistlib
+import re
 import struct
 import sys
 import zipfile
@@ -16,7 +17,19 @@ def verify(path):
     app = 'Payload/giantsRemote.app/'
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        check(len(set(names)) == len(names) and archive.testzip() is None, 'corrupt archive')
+        check(len({n.casefold() for n in names}) == len(names) and archive.testzip() is None, 'corrupt archive')
+        for name in names:
+            path = Path(name)
+            check((name == "Payload/" or name.startswith(app)) and ".." not in path.parts
+                  and "\\" not in name and path.suffix.lower() not in {
+                      ".pfx",".p12",".pem",".key",".crt",".mobileprovision",".log",".ini",".sqlite",".db",".dmp"
+                  } and path.name.lower() not in {"credentials.json", "sunshine-state.json", "devices.json", ".env"},
+                  "non-application file in package")
+            data = archive.read(name)
+            check(not re.search(rb"-----BEGIN (?:EC |RSA |OPENSSH )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}",data)
+                  and not re.search(rb"(?i)[a-z]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]",data)
+                  and not re.search(rb"(?:github_pat_|tskey-[a-z]+-|gh[pousr]_)[A-Za-z0-9_-]{24,}", data),
+                  "package contains private state")
         meta = plistlib.loads(archive.read(app + 'Info.plist'))
         check(meta['CFBundleIdentifier'] == 'io.javaremote.ipad.preview', 'wrong bundle')
         check(meta['CFBundleDisplayName'] == 'giantsRemote' and meta['CFBundleName'] == 'giantsRemote', 'wrong app name')
@@ -37,7 +50,7 @@ def verify(path):
                 platforms.append(struct.unpack_from('<I', binary, offset + 8)[0])
             offset += size
         check(platforms == [2], 'Mach-O is not built for iOS devices')
-        for marker in (b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:',
+        for marker in (b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:', b'jrcReplaceDisplay:', b'jrScreenKey',
                        b'jrcStartStreamControls', b'jrcCopyRemoteText', b'jrcToggleTextSync', b'jrcTogglePrivacy', b'submitSignIn',
                        b'jrcSendSessionMode', b'jrcAwaitCopy:previous:scope:local:deadline:', b'readTextSince:scope:completion:'):
             check(marker in binary, f'missing native implementation {marker!r}')

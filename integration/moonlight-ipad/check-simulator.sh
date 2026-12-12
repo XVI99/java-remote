@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-set -euxo pipefail
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd -P)"
+xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework CoreGraphics \
+    "$here/verification/display_test.m" -o "$RUNNER_TEMP/jr-display-test"
+"$RUNNER_TEMP/jr-display-test"
+xcrun --sdk macosx clang -std=c11 "$here/verification/quality_test.c" -o "$RUNNER_TEMP/jr-quality-test"
+"$RUNNER_TEMP/jr-quality-test"
 src=tools/moonlight-ipad-build-src
 out="$RUNNER_TEMP/jr-simulator"
 udid=$(xcrun simctl list devices available -j | python3 -c '
