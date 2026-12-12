@@ -4,29 +4,50 @@
 // of the negotiated budget. A static desktop can legitimately have a low FPS.
 #include <stdint.h>
 #include <stdbool.h>
+#define JR_STREAM_RATE_HAS_LINK 1
+
+// Link observations are cumulative RTP counters, not instantaneous percentages.
+// Packet repairs and unrecoverable frames have different units.
+typedef struct {
+    uint32_t packets, repairs, failures;
+    double at, activeAt, pressureUntil, warnUntil;
+    int priorRtt, rising, trendStart, impaired;
+    bool initialized;
+} JRLinkWindow;
+
 
 typedef struct {
     bool automatic;
     int target, lastSent;
+    int minimum, floorLoss;
     int baseline, bad, good;
     uint32_t lastReport;
     double changedAt, sentAt, triedAt;
     double sampledAt;
     int stableCount, pathLow, pathHigh;
     bool delayProbed;
+    int delayPeak, delayBand;
+    bool pathSettled;
+    int previousRtt, rising, mild;
+    int previousLimit;
+    double reducedAt;
+    bool probing;
+    JRLinkWindow link;
 } JRStreamRate;
 
 static inline JRStreamRate JRInitialRate(bool automatic) {
     JRStreamRate rate = {0};
     rate.automatic = automatic;
     rate.target = rate.lastSent = 1000;
-    rate.baseline = -1;
+    rate.minimum = 200;
+    rate.baseline = rate.previousRtt = -1;
     return rate;
 }
 
 static inline void JRUseAutomaticRate(JRStreamRate *rate, uint32_t report) {
     // Preserve the transport cooldown, but discard measurements from manual mode.
     JRStreamRate fresh = JRInitialRate(true);
+    fresh.minimum = rate->minimum;
     fresh.lastReport = report;
     fresh.lastSent = rate->lastSent;
     fresh.sentAt = rate->sentAt;
@@ -34,71 +55,224 @@ static inline void JRUseAutomaticRate(JRStreamRate *rate, uint32_t report) {
     *rate = fresh;
 }
 
+static inline bool JRReduceRate(JRStreamRate *rate, double now, int percent, int floor) {
+    if (!rate->automatic || (rate->changedAt && now - rate->changedAt < 5.5)) return false;
+    int next = rate->target * percent / 100;
+    if (next < floor) next = floor;
+    if (next >= rate->target) return false;
+    // Keep the lowest recent failed probe in the same neighbourhood. Using
+    // the last probe alone ratchets every failed attempt upwards indefinitely.
+    // Loss covering an earlier, higher rate can persist in the next report.
+    // Preserve some history rather than treating two adjacent cuts as two
+    // independent failed probes of a fully drained link.
+    if (rate->previousLimit && now - rate->reducedAt < 9 && rate->target < rate->previousLimit &&
+        rate->target * 4 >= rate->previousLimit * 3)
+        rate->previousLimit = (rate->target + rate->previousLimit) / 2;
+    else if (!rate->previousLimit || rate->target < rate->previousLimit ||
+        rate->target > rate->previousLimit * 115 / 100 || now - rate->reducedAt >= 45)
+        rate->previousLimit = rate->target;
+    rate->target = next;
+    rate->changedAt = rate->reducedAt = now;
+    rate->probing = false;
+    rate->bad = rate->good = rate->mild = 0;
+    return true;
+}
+
+// Confirmed path variation is allowed to jitter inside a bounded band.
+// Only an increasing high-water mark can justify another delay-only cut.
+static inline bool JRQueued(const JRStreamRate *rate, int rtt) {
+    return rate->baseline >= 0 && rtt > rate->baseline + 20 + rate->delayBand;
+}
+
+static inline bool JRNewQueue(const JRStreamRate *rate, int rtt) {
+    return !rate->delayProbed || rtt >= rate->delayPeak + 45;
+}
+
+static inline void JRProbeQueue(JRStreamRate *rate, double now, int rtt, bool gradual) {
+    if (!JRNewQueue(rate,rtt)) return;
+    const int floor = !rate->delayProbed ? 800 : gradual ? 650 : 400;
+    if (JRReduceRate(rate,now,80,floor) || rate->target <= floor) {
+        rate->delayPeak = rtt;
+        rate->delayProbed = true;
+    }
+}
+
+static inline bool JRLinkUnderPressure(const JRStreamRate *rate, double now) {
+    return now < rate->link.warnUntil || now < rate->link.pressureUntil;
+}
+
+// One short window for the foreground stream. Slow background transfers
+// immediately, but do not lower video quality for one repaired burst.
+static inline void JRObserveLink(JRStreamRate *rate, double now, uint32_t video, uint32_t recovered,
+                                 uint32_t failed, int rtt, int jitter) {
+    JRLinkWindow *link = &rate->link;
+    const double elapsed = now - link->at;
+    if (link->initialized && elapsed >= 0 && elapsed < 0.95) return;
+    const uint32_t count = video - link->packets;
+    const uint32_t fixed = recovered - link->repairs;
+    const uint32_t lost = failed - link->failures;
+    // Unsigned deltas handle a normal 32-bit wrap. Do not interpret a counter
+    // reset, suspension or old session as billions of missing packets.
+    if (!link->initialized || elapsed < 0 || elapsed > 4 ||
+        count > 2000000 || fixed > 2000000 || lost > 5000) {
+        const JRLinkWindow fresh = {0};
+        *link = fresh;
+        link->initialized = true;
+        link->priorRtt = -1;
+    } else if (count >= 10 || lost >= 2) {
+        const bool valid = rtt >= 0 && rtt <= 10000 && jitter >= 0 && jitter <= 10000;
+        const bool rising = valid && link->priorRtt >= 0 && rtt >= link->priorRtt + 5;
+        const bool queued = valid && JRQueued(rate,rtt);
+        const bool repairs = count >= 100 && fixed >= 4 && (uint64_t)fixed * 100 >= (uint64_t)count * 2;
+        const bool heavy = repairs && (uint64_t)fixed * 100 >= (uint64_t)count * 5;
+        link->activeAt = now;
+        link->rising = rising ? (link->rising < 5 ? link->rising + 1 : 5) : 0;
+        // Ignore the initial jump to a different route. Require further
+        // growth across the short windows, not a bounded RTT sawtooth.
+        if (link->rising <= 1) link->trendStart = rtt;
+        const bool growing = queued && link->rising >= 3 && rtt - link->trendStart >= 20 && JRNewQueue(rate,rtt);
+        link->priorRtt = valid ? rtt : -1;
+        const bool impaired = lost >= 2 || heavy || (repairs && (queued || jitter >= 16)) ||
+                              growing;
+        link->impaired = impaired ? (link->impaired < 4 ? link->impaired + 1 : 4) : 0;
+        if (repairs || lost || (valid && jitter >= 24) || (rising && queued)) link->warnUntil = now + 3.2;
+        if (lost >= 5 || link->impaired >= 2) {
+            if (lost || repairs) link->pressureUntil = now + 3.2;
+            rate->good = 0;
+            // Repaired packets alone need headroom, not a fall to the floor.
+            if (lost >= 5) JRReduceRate(rate,now,65,200);
+            else if (lost >= 2) JRReduceRate(rate,now,80,200);
+            else if (growing) JRProbeQueue(rate,now,rtt,false);
+            else if (heavy && link->impaired >= 3) JRReduceRate(rate,now,90,700);
+        }
+    } else {
+        // A quiet or static desktop is not a bitrate estimate.
+        link->impaired = link->rising = 0;
+        link->priorRtt = -1;
+    }
+    link->at = now;
+    link->packets = video;
+    link->repairs = recovered;
+    link->failures = failed;
+}
+
 static inline void JRSampleRate(JRStreamRate *rate, double now, uint32_t report, int rtt, int jitter) {
-    if (!rate->automatic || !report || rate->lastReport == report) return;
-    rate->lastReport = report;
+    if (!rate->automatic || !report || now < rate->sampledAt) return;
+    const uint32_t delta = ((report >> 8) - (rate->lastReport >> 8)) & 0xffffff;
+    if (rate->lastReport && (!delta || delta >= 0x800000)) return;
     const int loss = report & 255;
     if (loss > 100) return;
-    const bool clean = loss == 0 && rtt >= 0 && jitter >= 0 && jitter < 12;
-    if (rate->sampledAt && now - rate->sampledAt >= 15) {
-        // A suspend, a route transition or a long static scene. Never carry a loss
-        // streak across the gap, and never raise the budget just because of silence.
-        rate->bad = rate->good = rate->stableCount = 0;
-        rate->delayProbed = false;
-        if (clean) rate->baseline = rtt;
+    rate->lastReport = report;
+    const bool valid = rtt >= 0 && rtt <= 10000 && jitter >= 0 && jitter <= 10000;
+    const bool quiet = loss == 0 && valid && now >= rate->link.pressureUntil;
+    const bool clean = quiet && jitter < 18;
+    const bool gap = rate->sampledAt && now - rate->sampledAt >= 15;
+    if (gap || delta > 1) {
+        // Streaks must describe adjacent reports, never a stale burst replayed on resume.
+        rate->bad = rate->good = rate->mild = rate->rising = rate->stableCount = rate->floorLoss = 0;
+        rate->previousRtt = -1;
+        if (gap) {
+            rate->delayProbed = rate->probing = false;
+            rate->previousLimit = 0;
+            rate->baseline = clean ? rtt : -1;
+            rate->delayBand = rate->delayPeak = 0;
+        }
     }
     rate->sampledAt = now;
-    if (rtt >= 0 && (rate->baseline < 0 || rtt < rate->baseline)) rate->baseline = rtt;
-    const bool above = rtt >= 0 && rtt > rate->baseline + 20;
-    if (!above && rtt >= 0) rate->delayProbed = false;
+    if (valid && (rate->baseline < 0 || rtt < rate->baseline)) {
+        if (rtt < rate->baseline - 20) rate->delayBand = 0;
+        rate->baseline = rtt;
+    }
+    bool above = valid && JRQueued(rate,rtt);
+    const bool growing = above && rate->previousRtt >= 0 && rtt >= rate->previousRtt + 2;
+    const bool gradual = growing && rtt < rate->previousRtt + 5;
+    rate->rising = growing ? (rate->rising < 5 ? rate->rising + 1 : 5) : 0;
+    rate->previousRtt = valid ? rtt : -1;
+    if (!above && valid) rate->delayProbed = false;
 
-    // A higher, *stable* propagation delay after a route change is not ongoing
-    // congestion. Require four low-jitter, loss-free intervals in a bounded band.
-    // A growing queue, jitter spike or loss restarts the observation.
-    if (clean && above) {
+    // A step followed by stable RTT indicates a new path. A steadily growing
+    // queue must not be learned as a higher propagation baseline.
+    if (quiet && above) {
         int low = rate->stableCount && rate->pathLow < rtt ? rate->pathLow : rtt;
         int high = rate->stableCount && rate->pathHigh > rtt ? rate->pathHigh : rtt;
-        const int band = low < 80 ? 8 : low > 160 ? 16 : low / 10;
+        const int band = 48;
         if (high - low > band) {
             low = high = rtt;
             rate->stableCount = 0;
         }
         rate->pathLow = low;
         rate->pathHigh = high;
-        if (++rate->stableCount >= 4) {
+        // A bounded oscillation may contain several rising samples. Wait
+        // for a plateau or reversal, never accept a monotone queue.
+        if (!rate->stableCount) rate->pathSettled = false;
+        else if (!growing) rate->pathSettled = true;
+        if (rate->stableCount < 8) ++rate->stableCount;
+        if (rate->stableCount >= 4 && rate->pathSettled && (!growing || rate->rising < 2)) {
             rate->baseline = low;
+            rate->delayBand = high - low;
+            above = false;
             rate->delayProbed = false;
             rate->stableCount = 0;
-            rate->good = 3; // allow the first small upward probe on this sample
+            rate->good = 3;
         }
-    } else {
-        rate->stableCount = 0;
-    }
+    } else rate->stableCount = 0;
 
     const int threshold = rate->baseline > 70 ? rate->baseline / 2 : 35;
-    const bool congestion = loss >= 2 || jitter >= 24;
-    const bool delay = rtt >= 0 && rtt > rate->baseline + threshold;
-    const bool poor = congestion || (delay && !rate->delayProbed);
-    const bool clear = clean && rtt <= rate->baseline + 20;
+    const bool delay = above && rtt > rate->baseline + threshold;
+    const bool queue = above && rate->rising >= 2 && JRNewQueue(rate,rtt);
+    const bool poor = loss >= 2 || queue || ((delay || (valid && jitter >= 24 && above)) && !rate->delayProbed);
+    const bool clear = quiet && !above && jitter < 40;
+    if (loss || poor || (valid && jitter >= 24)) rate->link.warnUntil = now + 3.2;
     rate->bad = poor ? (rate->bad < 2 ? rate->bad + 1 : 2) : 0;
+    rate->mild = loss == 1 ? (rate->mild < 3 ? rate->mild + 1 : 3) : 0;
     rate->good = clear ? (rate->good < 4 ? rate->good + 1 : 4) : 0;
+    // The normal 20% floor is also the lower wire limit of older hosts.
+    // Only a newly negotiated peer may go below it, and only once several
+    // fresh loss reports corroborate congestion at the current floor.
+    if (rate->minimum == 100 && rate->target <= 200) {
+        if (loss && rate->floorLoss < 6) rate->floorLoss += loss >= 2 ? 2 : 1;
+        if (!loss && rate->floorLoss) --rate->floorLoss;
+    } else rate->floorLoss = 0;
     if (rate->changedAt && now - rate->changedAt < 5.5) return;
 
-    int target = rate->target;
-    if (loss >= 8 || rate->bad >= 2) {
-        // One diagnostic reduction for delay alone. Persistent real loss/jitter
-        // can still drive the budget all the way to its negotiated floor.
-        if (delay) rate->delayProbed = true;
-        target = target * (loss >= 8 ? 65 : 80) / 100;
-    } else if (rate->good >= 4) {
-        target += 80;
+    if (loss && rate->floorLoss >= 5 && rate->target > 100) {
+        if (JRReduceRate(rate,now,loss >= 8 ? 70 : 88,100)) rate->floorLoss = 0;
+    } else if (loss >= 8 || rate->bad >= 2) {
+        if (!loss && valid) JRProbeQueue(rate,now,rtt,gradual);
+        else {
+            if (above) {
+                rate->delayProbed = true;
+                rate->delayPeak = rtt;
+            }
+            JRReduceRate(rate,now,loss >= 8 ? 65 : 80,200);
+        }
+    } else if (rate->mild >= 3 || (loss==1 && delay && rate->mild>=2)) {
+        JRReduceRate(rate,now,90,above ? 200 : 500);
+    } else if (rate->good >= (rate->probing ? 2 : 4) && rate->target < 1000) {
+        // First use a small probe. Speed up only on more fresh, clean reports.
+        // Slow probing near a recent failed target avoids repeated overshoot.
+        const int limit = rate->previousLimit;
+        const double sinceCut = now - rate->reducedAt;
+        int next = rate->target + (rate->probing ? 180 : 80);
+        if (limit && sinceCut < 24 && next > limit*94/100)
+            next = limit*94/100;
+        else if (limit && sinceCut < 30 && next > limit)
+            next = limit + limit / 100;
+        // Keep steps small near the last failure, or when even a modest
+        // queue persists inside a previously learned jitter band.
+        const bool nearLimit = rate->target <= limit*110/100 &&
+                               (rate->probing || rate->target <= 500 || rate->target >= limit*82/100);
+        if (limit && (nearLimit || rtt > rate->baseline + 12)) {
+            const int gentle = rate->target + rate->target / 9;
+            if (next > gentle) next = gentle;
+        }
+        if (next <= rate->target) return;
+        rate->target = next > 1000 ? 1000 : next;
+        rate->good = 0;
+        rate->changedAt = now;
+        rate->probing = true;
+        rate->floorLoss = 0;
     }
-    if (target > 1000) target = 1000;
-    if (target < 200) target = 200;
-    if (target == rate->target) return;
-    rate->bad = rate->good = 0;
-    rate->target = target;
-    rate->changedAt = now;
 }
 
 static inline bool JRRateDue(const JRStreamRate *rate, double now) {

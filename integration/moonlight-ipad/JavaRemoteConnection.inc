@@ -14,6 +14,13 @@ static void JRDrainLocked(Connection *owner, BOOL started) {
     renderer = nil;
 }
 
+- (void)jrcApplyWidth:(int)width height:(int)height fps:(int)fps {
+    @synchronized(Connection.class) {
+        if (self.cancelled || jrActiveConnection != self) return;
+    }
+    [_jrRenderer jrcApplyWidth:width height:height fps:fps];
+}
+
 - (void)terminate {
     [self cancel];
     @synchronized(Connection.class) {

@@ -12,16 +12,28 @@ def apply(files, stock, edit):
     http = 'Limelight/Network/HttpManager.m'
     crypto = 'Limelight/Crypto/CryptoManager.m'
 
-    for name in ('JavaRemoteAccount.inc', 'JavaRemoteAccountProtocol.inc'):
+    for name in ('JavaRemoteAccount.inc', 'JavaRemoteAccountProtocol.inc', 'JavaRemoteFileFlow.h',
+                 'JavaRemoteFileProtocol.h', 'JavaRemoteFileTransfer.inc', 'JavaRemoteFileSheet.inc',
+                 'JavaRemoteFileFolder.inc', 'JavaRemoteFileDownload.inc', 'JavaRemoteFileReceiver.inc',
+                 'JavaRemoteFileInbox.inc', 'JavaRemoteFileAccess.h', 'JavaRemoteFileBrowser.inc', 'JavaRemoteFileProof.h'):
         files[f'Limelight/ViewControllers/{name}'] = (HERE / name).read_text(encoding='utf-8')
     header = 'JavaRemoteAccountCrypto.h'
     files[f'Limelight/{header}'] = (HERE / header).read_text(encoding='utf-8')
     edit(main, '@implementation MainFrameViewController {', '''#if !TARGET_OS_TV
 #include "JavaRemoteAccountProtocol.inc"
+#include "JavaRemoteFileTransfer.inc"
+#include "JavaRemoteFileFolder.inc"
+#include "JavaRemoteFileDownload.inc"
+#include "JavaRemoteFileReceiver.inc"
+#include "JavaRemoteFileBrowser.inc"
+#include "JavaRemoteFileSheet.inc"
+#include "JavaRemoteFileInbox.inc"
 #endif
 @implementation MainFrameViewController {
 #if !TARGET_OS_TV
     JRCAccount *_jrcAccount;
+    __weak UIViewController<JRFilePanel> *_jrcFileSheet;
+    JRFileReceiver *_jrcReceiver;
     NSString *_jrcAccountNote;
     NSOperationQueue *_jrcSyncQueue;
     NSMutableSet<NSString *> *_jrcPending;
@@ -34,6 +46,9 @@ def apply(files, stock, edit):
     NSUInteger _jrcSaveGeneration;
     BOOL _jrcSigningOut;
 #endif''')
+
+    edit(main, '    self.view.window.overrideUserInterfaceStyle =',
+         '    [_jrcReceiver stream:nil pin:nil];\n    self.view.window.overrideUserInterfaceStyle =')
 
     # Replace only the stock iPad enrollment and host selection methods.
     # Keep tvOS's original callbacks intact.

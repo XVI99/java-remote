@@ -14,3 +14,10 @@ static inline int JRStartingKbps(int requestedHeight, int fps, int width, int he
     const double factor = width > 0 && height > 0 ? fmax(1., width * (double)height / pixels) : 1.;
     return (int)lround(fmin(100000., fmax(2000., rate * factor)));
 }
+
+// A fixed user choice stays in Mbps even if an earlier, automatic encoder
+// change finishes late. The host accepts 20–100% of the active budget.
+static inline int JRManualPermille(double mbps, int kbps) {
+    if (kbps <= 0 || !(mbps > 0)) return 1000;
+    return (int)lround(fmin(1000., fmax(200., mbps * 1000000. / kbps)));
+}

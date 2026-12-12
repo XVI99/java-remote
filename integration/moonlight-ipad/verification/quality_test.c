@@ -1,10 +1,114 @@
 // Run as a C11 console test. No UIKit, host, or desktop is required.
 #include "../JavaRemoteQuality.h"
+#include "../JavaRemoteLiveFormat.h"
+#include "../JavaRemoteLink.h"
+#include "../JavaRemoteRecovery.h"
 #include "../JavaRemoteStreamRate.inc"
 #include <assert.h>
 #include <stdio.h>
 
+static void liveFormatTest(void) {
+    assert(JRManualPermille(8, 40000) == 200 && JRManualPermille(14, 40000) == 350);
+    assert(JRManualPermille(14, 20000) == 700 && JRManualPermille(14, 10000) == 1000);
+    assert(JRManualPermille(1, 20000) == 200 && JRManualPermille(12, 0) == 1000);
+    JRLiveFormat live = {0};
+    JRLiveSize full = {2560, 1440, 60}, hd = {1280, 720, 30}, fast = {1280, 720, 120};
+    JRLiveReport report = {UINT64_MAX, 0, full, false, false, 0};
+    assert(!JRLiveQueue(&live, hd, 720, 0.0)); // old host, no epoch
+    assert(JRLiveObserve(&live, report, 0.0) == JRLiveUnchanged);
+    assert(!JRLiveQueue(&live, (JRLiveSize){1281,720,60}, 720, 0.0));
+    assert(!JRLiveQueue(&live, (JRLiveSize){8192,8192,60}, 720, 0.0));
+    assert(!JRLiveQueue(&live, (JRLiveSize){1280,720,61}, 720, 0.0));
+    assert(JRLiveQueue(&live, full, 1440, 0.0) && !live.queued);
+    assert(JRLiveQueue(&live, (JRLiveSize){1280,720,60}, 720, 0.0));
+    assert(JRLiveQueue(&live, hd, 720, 0.1));
+    assert(!JRLiveSubmit(&live, 0.2));
+    assert(JRLiveSubmit(&live, 0.3) && live.expecting == 1);
+    assert(!JRLiveQueue(&live, full, 1440, 0.31));
+    assert(JRLiveObserve(&live, report, 0.32) == JRLiveUnchanged && live.expecting);
+    report.serial++;
+    report.pending = true;
+    assert(JRLiveObserve(&live, report, 0.35) == JRLiveUnchanged && live.expecting);
+    assert(JRLiveSame(live.host.actual, full));
+    report.pending = false;
+    report.actual = hd;
+    assert(JRLiveObserve(&live, report, 0.39) == JRLiveApplied && !live.expecting);
+
+    assert(JRLiveQueue(&live, fast, 720, 0.4)); // FPS only
+    assert(!JRLiveSubmit(&live, 0.65)); // host minimum interval
+    assert(JRLiveSubmit(&live, 0.8));
+    JRLiveReport other = {42, 2, fast, false, false, 0};
+    assert(JRLiveObserve(&live, other, 0.81) == JRLiveStale && live.expecting);
+    report.serial++;
+    report.actual = fast;
+    assert(JRLiveObserve(&live, report, 0.85) == JRLiveApplied);
+    other.epoch = report.epoch;
+    other.serial = 1;
+    assert(JRLiveObserve(&live, other, 0.9) == JRLiveStale);
+
+    assert(JRLiveQueue(&live, full, 1440, 1.1));
+    assert(JRLiveSubmit(&live, 1.4));
+    report.serial++;
+    report.rejected = true;
+    assert(JRLiveObserve(&live, report, 1.5) == JRLiveRejected);
+    assert(JRLiveSame(live.host.actual, fast) && !live.expecting);
+    assert(JRLiveQueue(&live, full, 1440, 2.0) && JRLiveSubmit(&live, 2.3));
+    report.serial++;
+    report.rejected = false;
+    assert(JRLiveObserve(&live, report, 2.6) == JRLiveRejected); // mismatched dimensions
+    assert(JRLiveQueue(&live, full, 1440, 3.0) && JRLiveSubmit(&live, 3.3));
+    assert(JRLiveExpire(&live, 11.2) == JRLiveUnchanged);
+    assert(JRLiveExpire(&live, 11.4) == JRLiveTimeout);
+    assert(!JRLiveSubmit(&live, 12.0)); // never retry an ambiguous POST
+    report.serial++;
+    report.actual = full;
+    assert(JRLiveObserve(&live, report, 12.1) == JRLiveApplied && !live.expired);
+    assert(JRLiveObserve(&live, report, 12.2) == JRLiveUnchanged);
+    assert(JRLiveQueue(&live, hd, 720, 13.0));
+    report.serial++;
+    assert(JRLiveObserve(&live, report, 13.1) == JRLiveRejected && !live.queued);
+    report.serial = UINT64_MAX;
+    assert(JRLiveObserve(&live, report, 14.0) == JRLiveUnchanged);
+    assert(!JRLiveQueue(&live, full, 1440, 14.1));
+    puts("PASS iPad live resolution and FPS, debounce, owner, serial, rejection and timeout");
+}
+
 int main(void) {
+    liveFormatTest();
+    JRLinkCounters counters = {0};
+    uint32_t video, recovered, failed;
+    JRLinkBlock(&counters, 120);
+    JRLinkRecovered(&counters, 120, 114);
+    JRLinkRecovered(&counters, 4, 4);
+    JRLinkRecovered(&counters, 3, 4);
+    JRLinkFailed(&counters);
+    JRLinkFailed(&counters);
+    JRLinkSnapshot(&counters, &video, &recovered, &failed);
+    assert(video == 120 && recovered == 6 && failed == 2);
+    JRLinkReset(&counters);
+    JRLinkSnapshot(&counters, &video, &recovered, &failed);
+    assert(!video && !recovered && !failed);
+    puts("PASS iPad RTP/FEC counters, units, guarded recovery and session reset");
+    assert(JRTransportInterrupted(-1) && JRTransportInterrupted(ETIMEDOUT));
+    assert(!JRTransportInterrupted(0) && !JRTransportInterrupted(-102) && !JRTransportInterrupted(-103));
+    assert(!JRTransportInterrupted(-104) && !JRTransportInterrupted(401));
+    assert(JRRecoveryDelay(0) == 1 && JRRecoveryDelay(1) == 3 && JRRecoveryDelay(2) == 6);
+    assert(!JRRecoveryDelay(3) && !JRRecoveryDelay(100));
+    puts("PASS iPad bounded foreground recovery, terminal error exclusions");
+    JRStreamRate linked = JRInitialRate(true);
+    JRObserveLink(&linked, 1, 1000, 10, 0, 10, 1);
+    JRObserveLink(&linked, 2, 2000, 10, 7, 55, 15);
+    assert(JRLinkUnderPressure(&linked, 2) && linked.target < 1000);
+    int reduced = linked.target;
+    JRObserveLink(&linked, 2.2, 2000, 10, 7, 55, 15);
+    assert(linked.target == reduced);
+    JRObserveLink(&linked, 8, 0, 0, 0, 15, 1);
+    assert(linked.target == reduced && !JRLinkUnderPressure(&linked, 8));
+    linked = JRInitialRate(false);
+    JRObserveLink(&linked, 1, 0, 0, 0, 10, 1);
+    JRObserveLink(&linked, 2, 1000, 10, 8, 60, 20);
+    assert(linked.target == 1000 && JRLinkUnderPressure(&linked, 2));
+    puts("PASS iPad link pressure, duplicate observations, reset and manual bitrate");
     assert(JRStartingKbps(720, 30, 1280, 720) == 5000);
     assert(JRStartingKbps(1080, 60, 1920, 1080) == 20000);
     assert(JRStartingKbps(1440, 60, 2560, 1440) == 40000);
