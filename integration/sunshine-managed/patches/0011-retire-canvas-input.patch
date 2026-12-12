@@ -1,0 +1,247 @@
+diff --git a/src/input.cpp b/src/input.cpp
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -185,7 +185,7 @@
+   };
+ 
+   static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
+-  static std::array<std::uint8_t, 5> mouse_press {};
++  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+ 
+   static platf::input_t platf_input;
+ #ifdef SUNSHINE_TESTS
+@@ -779,6 +779,47 @@
+ #endif
+   }
+ 
++#ifdef _WIN32
++  // Read and modified only on the single input task thread.
++  static std::shared_ptr<input_t> canvas_owner;
++  static std::string canvas_input_view;
++  static task_pool_util::TaskPool::task_id_t canvas_watch_task {};
++
++  void reset_canvas_input();
++
++  void check_canvas_input() {
++    canvas_watch_task = nullptr;
++    if (jrc::canvas_view_live(canvas_input_view)) {
++      canvas_watch_task = task_pool.pushDelayed(check_canvas_input, 100ms).task_id;
++    } else {
++      reset_canvas_input();
++    }
++  }
++
++  void retire_canvas_view(std::string_view view) {
++    task_pool.push([view = std::string(view)]() {
++      if (canvas_input_view == view) reset_canvas_input();
++    });
++  }
++#endif
++
++  bool canvas_press_ready(std::shared_ptr<input_t> &input, bool pointer, bool release) {
++    if (!canvas_mode()) return true;
++#ifdef _WIN32
++    if (release) return canvas_owner == input;
++    if (!canvas_input_ready(input, pointer)) return false;
++    if (canvas_owner != input || canvas_input_view != input->touch_port.output_name) {
++      reset_canvas_input();
++      canvas_owner = input;
++      canvas_input_view = input->touch_port.output_name;
++      canvas_watch_task = task_pool.pushDelayed(check_canvas_input, 100ms).task_id;
++    }
++    return true;
++#else
++    return false;
++#endif
++  }
++
+   /**
+    * @brief Turn a point on a rotated output into the output's own orientation.
+    * @details A rotated output is captured in its native orientation, so a point read off the stream is in that
+@@ -1002,7 +1043,7 @@
+     }
+ 
+     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
+-    if (!release && !canvas_input_ready(input, true)) return;
++    if (!canvas_press_ready(input, true, release)) return;
+     auto button = util::endian::big(packet->button);
+     if (button > 0 && button < mouse_press.size()) {
+       if (mouse_press[button] != release) {
+@@ -1252,6 +1293,13 @@
+    * @param synthetic_modifiers Byte mask of modifiers to press around the repeated key event.
+    */
+   void repeat_key(uint16_t key_code, uint8_t flags, std::byte synthetic_modifiers) {
++#ifdef _WIN32
++    if (canvas_mode() && !jrc::canvas_view_live(canvas_input_view)) {
++      key_press_repeat_id = nullptr;
++      reset_canvas_input();
++      return;
++    }
++#endif
+     // If key no longer pressed, stop repeating
+     const auto state = key_press[make_kpid(key_code, flags)];
+     if (!state.pressed) {
+@@ -1276,7 +1324,7 @@
+     }
+ 
+     auto release = util::endian::little(packet->header.magic) == KEY_UP_EVENT_MAGIC;
+-    if (!release && !canvas_input_ready(input, false)) return;
++    if (!canvas_press_ready(input, false, release)) return;
+     // Keycodes carrying the legacy 0x8000 flag are normalized Windows virtual-key
+     // codes for which only the low byte is significant. Non-normalized keycodes
+     // (such as the Undo/Cut/Copy/Paste editing keys) are interpreted as-is.
+@@ -2412,6 +2460,30 @@
+     }
+   }
+ 
++#ifdef _WIN32
++  void reset_canvas_input() {
++    if (!canvas_owner) return;
++    if (canvas_watch_task) task_pool.cancel(canvas_watch_task);
++    canvas_watch_task = nullptr;
++    if (key_press_repeat_id) task_pool.cancel(key_press_repeat_id);
++    key_press_repeat_id = nullptr;
++    const bool held = std::ranges::any_of(mouse_press, [](auto press) { return press != 0; }) ||
++                      std::ranges::any_of(key_press, [](const auto &key) { return key.second.pressed; });
++    reset_mouse_buttons();
++    reset_keyboard_keys();
++    canvas_owner->shortcutFlags = 0;
++    canvas_owner->shift_keys = {};
++    canvas_owner->control_keys = {};
++    canvas_owner->alt_keys = {};
++    canvas_owner->accumulated_vscroll_delta = 0;
++    canvas_owner->accumulated_hscroll_delta = 0;
++    if (canvas_owner->touch_port.output_name == canvas_input_view) canvas_owner->canvas_pointer_valid = false;
++    canvas_owner.reset();
++    canvas_input_view.clear();
++    if (held) BOOST_LOG(info) << "JavaRemote released held input from a retired desktop canvas";
++  }
++#endif
++
+   /**
+    * @brief Neutralize retained gamepads without destroying their virtual devices.
+    *
+@@ -2442,6 +2514,16 @@
+    * @param input Retained stream input state to reset.
+    */
+   void reset_input_state(const std::shared_ptr<input_t> &input) {
++#ifdef _WIN32
++    if (canvas_mode()) {
++      if (canvas_owner == input) reset_canvas_input();
++      reset_gamepads(input);
++      return;
++    }
++#endif
++    task_pool.cancel(key_press_repeat_id);
++    key_press_repeat_id = nullptr;
++    task_pool.cancel(input->mouse_left_button_timeout);
+     reset_mouse_buttons();
+     reset_keyboard_keys();
+     reset_gamepads(input);
+@@ -2451,8 +2533,10 @@
+    * @brief Reset the object to its initial empty state.
+    */
+   void reset(std::shared_ptr<input_t> &input) {
+-    task_pool.cancel(key_press_repeat_id);
+-    task_pool.cancel(input->mouse_left_button_timeout);
++    if (canvas_mode()) {
++      std::lock_guard lock {input->input_queue_lock};
++      input->input_queue.clear();
++    }
+ 
+     // Ensure input is synchronous, by using the task_pool
+     task_pool.push(reset_input_state, input);
+diff --git a/src/input.h b/src/input.h
+--- a/src/input.h
++++ b/src/input.h
+@@ -33,6 +33,11 @@
+    */
+   void reset(std::shared_ptr<input_t> &input);
+ 
++#ifdef _WIN32
++  /** Queue the release of held input owned by this capture view. */
++  void retire_canvas_view(std::string_view view);
++#endif
++
+   /**
+    * @brief Destroy every retained virtual gamepad session.
+    *
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1416,7 +1416,7 @@
+     auto appid = util::from_view(get_arg(args, "appid"));
+ 
+     auto current_appid = proc::proc.running();
+-    if (current_appid > 0 || (jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name) &&
++    if (current_appid > 0 || (jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name) &&
+                              rtsp_stream::session_count() != 0)) {
+       tree.put("root.resume", 0);
+       tree.put("root.<xmlattr>.status_code", 400);
+@@ -1538,7 +1538,7 @@
+     // so we should use it if it's present in the args and there are
+     // no active sessions we could be interfering with.
+     const bool no_active_sessions {rtsp_stream::session_count() == 0};
+-    if (!no_active_sessions && jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++    if (!no_active_sessions && jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       tree.put("root.resume", 0);
+       tree.put("root.<xmlattr>.status_code", 409);
+       tree.put("root.<xmlattr>.status_message", "The JavaRemote desktop canvas already has a viewer");
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -52,6 +52,7 @@
+ #include "misc.h"
+ #include "src/config.h"
+ #include "src/display_device.h"
++#include "src/input.h"
+ #include "src/jrc_display_target.hpp"
+ #include "src/jrc_capture_lease.hpp"
+ #include "src/logging.h"
+@@ -314,8 +315,12 @@
+   }
+ 
+   void withdraw_canvas_view(std::string_view view) {
+-    std::lock_guard lock {view_mutex};
+-    if (view == active_view) active_view.clear();
++    {
++      std::lock_guard lock {view_mutex};
++      if (view != active_view) return;
++      active_view.clear();
++    }
++    input::retire_canvas_view(view);
+   }
+ 
+   bool canvas_view_live(std::string_view view) {
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -674,11 +674,15 @@
+      * @brief Inserts the provided session into the set of sessions.
+      * @param session The session to insert.
+      */
+-    void insert(const std::shared_ptr<stream::session_t> &session) {
++    bool insert(const std::shared_ptr<stream::session_t> &session) {
+       auto lg = _session_slots.lock();
++      if (jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name) && !_session_slots->empty()) {
++        return false;
++      }
+       _session_slots->emplace(session);
+       if (config::sunshine.jrc_managed_mode) jrc::privacy_intents::reset();
+       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
++      return true;
+     }
+ 
+     /**
+@@ -1304,7 +1308,10 @@
+     }
+ 
+     auto stream_session = stream::session::alloc(config, session);
+-    rtsp_server->insert(stream_session);
++    if (!rtsp_server->insert(stream_session)) {
++      respond(sock, session, &option, 409, "The JavaRemote desktop canvas already has a viewer", req->sequenceNumber, {});
++      return;
++    }
+ 
+     if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+       BOOST_LOG(error) << "Failed to start a streaming session"sv;

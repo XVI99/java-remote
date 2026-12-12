@@ -1,0 +1,283 @@
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+index bc292ae8..3c6da4e5 100644
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -49,6 +49,7 @@
+ #include "crypto.h"
+ #include "display_device.h"
+ #include "file_handler.h"
++#include "jrc_capture_lease.hpp"
+ #include "globals.h"
+ #include "httpcommon.h"
+ #include "input.h"
+@@ -1332,6 +1333,23 @@ namespace confighttp {
+     }
+   }
+ 
++  void jrcPhysicalCapture(const resp_https_t &response, const req_https_t &request) {
++    if (!config::sunshine.jrc_managed_mode || config::sunshine.username.empty() ||
++        net::addr_to_normalized_string(request->remote_endpoint().address()) != "127.0.0.1") {
++      response->write(SimpleWeb::StatusCode::client_error_forbidden);
++      return;
++    }
++    if (!authenticate(response, request)) return;
++    if (!request->parse_query_string().empty() || request->content.peek() != std::char_traits<char>::eof()) {
++      bad_request(response, "Managed capture status takes no parameters or body");
++      return;
++    }
++    const auto before = jrc::physical_capture_lease::live_epoch();
++    const auto session = before ? rtsp_stream::single_live_video_id() : 0;
++    const bool live = session && before == jrc::physical_capture_lease::live_epoch();
++    send_response(response, nlohmann::json {{"status", true}, {"session", live ? session : 0}, {"captureEpoch", live ? before : 0}});
++  }
++
+   /**
+    * @brief Stop only this managed daemon through the normal shutdown path.
+    * No request parameters; authentication and the existing CSRF policy still apply.
+@@ -2624,6 +2642,7 @@ namespace confighttp {
+     server.resource["^/api/apps/close$"]["POST"] = closeApp;
+     if (config::sunshine.jrc_managed_mode) {
+       server.resource["^/api/jrc/shutdown$"]["POST"] = jrcShutdown;
++      server.resource["^/api/jrc/physical-capture$"]["GET"] = jrcPhysicalCapture;
+     }
+     server.resource["^/api/clients/list$"]["GET"] = getClients;
+     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
+diff --git a/src/jrc_capture_lease.hpp b/src/jrc_capture_lease.hpp
+new file mode 100644
+index 00000000..c08e4347
+--- /dev/null
++++ b/src/jrc_capture_lease.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++
++namespace jrc {
++  // The eligible DXGI capture thread owns this lease. Encoder probing does not run a capture loop.
++  class physical_capture_lease {
++    using clock = std::chrono::steady_clock;
++
++  public:
++    explicit physical_capture_lease(bool eligible): epoch(eligible ? ++sequence : 0) {}
++    physical_capture_lease(const physical_capture_lease &) = delete;
++    physical_capture_lease &operator=(const physical_capture_lease &) = delete;
++
++    ~physical_capture_lease() {
++      if (epoch == 0) return;
++      std::lock_guard guard {mutex};
++      if (epoch == active_epoch) deadline = {};
++    }
++
++    void observe(bool new_pixels) {
++      if (epoch == 0) return;
++      has_pixels = has_pixels || new_pixels;
++      const auto now = clock::now();
++      if (!has_pixels || now < next_pulse) return;
++      next_pulse = now + std::chrono::milliseconds(200);
++      std::lock_guard guard {mutex};
++      if (epoch < active_epoch) return;
++      active_epoch = epoch;
++      deadline = now + std::chrono::milliseconds(700);
++    }
++
++    static uint64_t live_epoch() {
++      std::lock_guard guard {mutex};
++      return clock::now() < deadline ? active_epoch : 0;
++    }
++
++  private:
++    const uint64_t epoch;
++    bool has_pixels = false;
++    clock::time_point next_pulse {};
++    inline static std::atomic<uint64_t> sequence {0};
++    inline static std::mutex mutex;
++    inline static uint64_t active_epoch = 0;
++    inline static clock::time_point deadline {};
++  };
++}
+diff --git a/src/main.cpp b/src/main.cpp
+index c8085564..7277294f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 5d47261f..e9c41aea 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -52,6 +52,7 @@ using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  /
+ #include "src/config.h"
+ #include "src/display_device.h"
+ #include "src/jrc_display_target.hpp"
++#include "src/jrc_capture_lease.hpp"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "src/video.h"
+@@ -473,6 +474,7 @@ namespace platf::dxgi {
+ 
+     const bool bound = has_bound_display();
+     const bool canvas = jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
++    jrc::physical_capture_lease privacy_capture {(bound || canvas) && !is_hdr()};
+     bool announced_bound_frame = false;
+     auto next_identity_check = std::chrono::steady_clock::time_point::min();
+     const auto binding_still_matches = [&]() {
+@@ -579,6 +581,7 @@ namespace platf::dxgi {
+         case platf::capture_e::interrupted:
+           return status;
+         case platf::capture_e::timeout:
++          privacy_capture.observe(false);
+           if (!push_captured_image_cb(std::move(img_out), false)) {
+             return capture_e::ok;
+           }
+@@ -595,6 +598,7 @@ namespace platf::dxgi {
+                             << offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN) << ','
+                             << offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN);
+           }
++          privacy_capture.observe(bool(img_out));
+           if (!push_captured_image_cb(std::move(img_out), true)) {
+             return capture_e::ok;
+           }
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index c3e6b37c..b296926d 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -609,6 +609,12 @@ namespace rtsp_stream {
+       return (int) _session_slots->size();
+     }
+ 
++    uint32_t single_live_video_id() {
++      auto lg = _session_slots.lock();
++      if (_session_slots->size() != 1) return 0;
++      return stream::session::live_video_id(**_session_slots->begin());
++    }
++
+     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+ 
+     /**
+@@ -726,6 +732,10 @@ namespace rtsp_stream {
+     return server.session_count();
+   }
+ 
++  uint32_t single_live_video_id() {
++    return server.single_live_video_id();
++  }
++
+   void terminate_sessions() {
+     server.clear(true);
+     input::terminate_gamepads();
+diff --git a/src/rtsp.h b/src/rtsp.h
+index bfbd7be6..2c3e9475 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -129,6 +129,8 @@ namespace rtsp_stream {
+    */
+   int session_count();
+ 
++  uint32_t single_live_video_id();
++
+   /**
+    * @brief Terminates all running streaming sessions.
+    */
+diff --git a/src/stream.cpp b/src/stream.cpp
+index 236b5ddb..cdabdbcc 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -508,6 +508,8 @@ namespace stream {
+     std::jthread videoThread;  ///< Video thread.
+ 
+     std::chrono::steady_clock::time_point pingTimeout;  ///< Deadline for receiving the next client ping.
++    std::atomic<std::chrono::steady_clock::time_point> privacy_control_activity {};
++    std::atomic<std::chrono::steady_clock::time_point> privacy_video_activity {};
+ 
+     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;  ///< Shared broadcast context retained while the session is active.
+ 
+@@ -1320,6 +1322,10 @@ namespace stream {
+         return;
+       }
+ 
++      if (config::sunshine.jrc_managed_mode) {
++        session->privacy_control_activity.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
++      }
++
+       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
+       if (type == packetTypes[IDX_INPUT_DATA]) {
+         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+@@ -1754,6 +1760,7 @@ namespace stream {
+ 
+         size_t ratecontrol_frame_packets_sent = 0;
+         size_t ratecontrol_group_packets_sent = 0;
++        bool sent_video = false;
+ 
+         auto blockIndex = 0;
+         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
+@@ -1869,7 +1876,9 @@ namespace stream {
+ 
+               frame_send_batch_latency_logger.first_point_now();
+               // Use a batched send if it's supported on this platform
+-              if (!platf::send_batch(batch_info)) {
++              if (platf::send_batch(batch_info)) {
++                sent_video = true;
++              } else {
+                 // Batched send is not available, so send each packet individually
+                 BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
+                 for (auto y = 0; y < current_batch_size; y++) {
+@@ -1884,7 +1893,7 @@ namespace stream {
+                     session->localAddress,
+                   };
+ 
+-                  platf::send(send_info);
++                  sent_video = platf::send(send_info) || sent_video;
+                 }
+               }
+               frame_send_batch_latency_logger.second_point_now_and_log();
+@@ -1913,6 +1922,9 @@ namespace stream {
+         });
+ 
+         session->video.lowseq = lowseq;
++        if (sent_video && config::sunshine.jrc_managed_mode) {
++          session->privacy_video_activity.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
++        }
+       } catch (const std::exception &e) {
+         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
+         std::this_thread::sleep_for(100ms);
+@@ -2267,6 +2279,16 @@ namespace stream {
+       return session.state.load(std::memory_order_relaxed);
+     }
+ 
++    uint32_t live_video_id(session_t &session) {
++      if (state(session) != state_e::RUNNING || session.client_cert.empty() || session.config.monitor.dynamicRange ||
++          session.config.controlProtocolType != 13) return 0;
++      const auto now = std::chrono::steady_clock::now();
++      const auto control = session.privacy_control_activity.load(std::memory_order_relaxed);
++      const auto video = session.privacy_video_activity.load(std::memory_order_relaxed);
++      return control.time_since_epoch().count() && video.time_since_epoch().count() &&
++             now - control < 1500ms && now - video < 1500ms ? session.launch_session_id : 0;
++    }
++
+     /**
+      * @brief Return the paired client certificate for this session.
+      */
+diff --git a/src/stream.h b/src/stream.h
+index c0b0f962..1dee7aad 100644
+--- a/src/stream.h
++++ b/src/stream.h
+@@ -87,6 +87,9 @@ namespace stream {
+      * @return Current lifecycle state for the stream session.
+      */
+     state_e state(session_t &session);
++
++    // Session identity is public only through the trusted loopback management route.
++    uint32_t live_video_id(session_t &session);
+     /**
+      * @brief Return the paired client certificate for a stream session.
+      *

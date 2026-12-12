@@ -1,0 +1,23 @@
+diff --git a/cmake/packaging/windows_wix.cmake b/cmake/packaging/windows_wix.cmake
+index abdb0430..8cb9107e 100644
+--- a/cmake/packaging/windows_wix.cmake
++++ b/cmake/packaging/windows_wix.cmake
+@@ -9,6 +9,18 @@ if(NOT DOTNET_EXECUTABLE)
+     return()
+ endif()
+ 
++# A runtime-only dotnet install has no SDK, so `dotnet tool install` cannot provision WiX.
++# Detect the SDK by directory only (nothing is executed) and take the same skip path as a missing dotnet.
++get_filename_component(_wix_dotnet_dir "${DOTNET_EXECUTABLE}" DIRECTORY)
++file(GLOB _wix_dotnet_sdks LIST_DIRECTORIES true "${_wix_dotnet_dir}/sdk/*")
++if(NOT _wix_dotnet_sdks)
++    message(STATUS "Dotnet SDK not found (runtime-only install), skipping WiX packaging.")
++    unset(_wix_dotnet_dir)
++    return()
++endif()
++unset(_wix_dotnet_dir)
++unset(_wix_dotnet_sdks)
++
+ set(CPACK_WIX_VERSION 4)
+ set(WIX_VERSION 4.0.4)
+ set(WIX_UI_VERSION 4.0.4)  # extension versioning is independent of the WiX version

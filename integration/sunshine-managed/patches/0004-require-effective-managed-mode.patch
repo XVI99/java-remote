@@ -1,0 +1,19 @@
+diff --git a/src/config.cpp b/src/config.cpp
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -2205,13 +2205,9 @@
+         vars.insert_or_assign(name, std::move(value));
+       }
+ 
+       const auto managed = vars.find("jrc_managed_mode");
+-      if (managed == vars.end() || managed->second == "disabled") {
+-        // Preserve the ordinary upstream creation order when managed mode is off.
+-        file_handler::make_directory(platf::appdata().string());
+-        if (!fs::exists(sunshine.config_file)) {
+-          std::ofstream {sunshine.config_file};
+-        }
++      if (managed == vars.end() || managed->second != "enabled") {
++        throw std::invalid_argument("effective jrc_managed_mode must be enabled");
+       }
+ 
+       // Apply the config. Note: This will try to create any paths

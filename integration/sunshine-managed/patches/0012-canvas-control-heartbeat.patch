@@ -1,0 +1,166 @@
+diff --git a/src/input.cpp b/src/input.cpp
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -10,6 +10,7 @@
+ 
+ // standard includes
+ #include <algorithm>
++#include <atomic>
+ #include <bitset>
+ #include <chrono>
+ #include <cmath>
+@@ -332,6 +333,13 @@
+     std::mutex input_queue_lock;  ///< Input queue lock.
+     bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
+ 
++#ifdef _WIN32
++    using control_clock = std::chrono::steady_clock;
++    std::atomic<control_clock::time_point> canvas_control_activity {};
++    std::atomic_uint64_t canvas_control_generation {};
++    std::uint64_t applied_canvas_control_generation {};  ///< Only the input worker reads or modifies this value.
++#endif
++
+     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout {};  ///< Mouse left button timeout.
+ 
+     input::touch_port_t touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0};  ///< Touch coordinate bounds for the current stream.
+@@ -784,12 +792,44 @@
+   static std::shared_ptr<input_t> canvas_owner;
+   static std::string canvas_input_view;
+   static task_pool_util::TaskPool::task_id_t canvas_watch_task {};
++  constexpr auto canvas_control_timeout = 1500ms;
+ 
+   void reset_canvas_input();
++
++  void observe_canvas_control(const std::shared_ptr<input_t> &input, input_t::control_clock::time_point now) {
++    if (!canvas_mode() || !input) return;
++    const auto previous = input->canvas_control_activity.load(std::memory_order_relaxed);
++    if (previous == input_t::control_clock::time_point {} || now - previous >= canvas_control_timeout) {
++      std::lock_guard lock {input->input_queue_lock};
++      input->input_queue.clear();
++      input->canvas_control_generation.fetch_add(1, std::memory_order_release);
++      input->canvas_control_activity.store(now, std::memory_order_release);
++    } else {
++      input->canvas_control_activity.store(now, std::memory_order_release);
++    }
++  }
++
++  bool canvas_control_live(const input_t &input, std::uint64_t generation) {
++    const auto activity = input.canvas_control_activity.load(std::memory_order_acquire);
++    if (generation != input.canvas_control_generation.load(std::memory_order_acquire)) return false;
++    // Streams without an authenticated control heartbeat keep their existing disconnect handling.
++    return generation == 0 ||
++           (activity != input_t::control_clock::time_point {} &&
++            input_t::control_clock::now() - activity < canvas_control_timeout);
++  }
++
++  bool canvas_owner_live() {
++    if (!canvas_owner) return false;
++    if (!canvas_control_live(*canvas_owner, canvas_owner->applied_canvas_control_generation)) {
++      BOOST_LOG(info) << "JavaRemote canvas control heartbeat expired";
++      return false;
++    }
++    return jrc::canvas_view_live(canvas_input_view);
++  }
+ 
+   void check_canvas_input() {
+     canvas_watch_task = nullptr;
+-    if (jrc::canvas_view_live(canvas_input_view)) {
++    if (canvas_owner_live()) {
+       canvas_watch_task = task_pool.pushDelayed(check_canvas_input, 100ms).task_id;
+     } else {
+       reset_canvas_input();
+@@ -1294,7 +1334,7 @@
+    */
+   void repeat_key(uint16_t key_code, uint8_t flags, std::byte synthetic_modifiers) {
+ #ifdef _WIN32
+-    if (canvas_mode() && !jrc::canvas_view_live(canvas_input_view)) {
++    if (canvas_mode() && !canvas_owner_live()) {
+       key_press_repeat_id = nullptr;
+       reset_canvas_input();
+       return;
+@@ -2276,6 +2316,9 @@
+     // 'entry' backs the 'payload' pointer, so they must remain in scope together
+     std::vector<uint8_t> entry;
+     PNV_INPUT_HEADER payload;
++#ifdef _WIN32
++    std::uint64_t generation {};
++#endif
+ 
+     // Lock the input queue while batching, but release it before sending
+     // the input to the OS. This avoids potentially lengthy lock contention
+@@ -2293,6 +2336,9 @@
+       entry = input->input_queue.front();
+       payload = (PNV_INPUT_HEADER) entry.data();
+       input->input_queue.pop_front();
++#ifdef _WIN32
++      generation = input->canvas_control_generation.load(std::memory_order_acquire);
++#endif
+ 
+       // Try to batch with remaining items on the queue
+       auto i = input->input_queue.begin();
+@@ -2313,6 +2359,17 @@
+         }
+       }
+     }
++
++#ifdef _WIN32
++    if (canvas_mode()) {
++      if (!canvas_control_live(*input, generation)) return true;
++      if (input->applied_canvas_control_generation != generation) {
++        if (canvas_owner == input) reset_canvas_input();
++        input->canvas_pointer_valid = false;
++        input->applied_canvas_control_generation = generation;
++      }
++    }
++#endif
+ 
+     // Print the final input packet
+     input::print(payload);
+@@ -2536,6 +2593,10 @@
+     if (canvas_mode()) {
+       std::lock_guard lock {input->input_queue_lock};
+       input->input_queue.clear();
++#ifdef _WIN32
++      input->canvas_control_activity.store({}, std::memory_order_release);
++      input->canvas_control_generation.store(0, std::memory_order_release);
++#endif
+     }
+ 
+     // Ensure input is synchronous, by using the task_pool
+diff --git a/src/input.h b/src/input.h
+--- a/src/input.h
++++ b/src/input.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ // standard includes
++#include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+ #include <functional>
+@@ -36,6 +37,9 @@
+ #ifdef _WIN32
+   /** Queue the release of held input owned by this capture view. */
+   void retire_canvas_view(std::string_view view);
++
++  /** Record fresh authenticated control traffic for a managed capture view. */
++  void observe_canvas_control(const std::shared_ptr<input_t> &input, std::chrono::steady_clock::time_point now);
+ #endif
+ 
+   /**
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -1328,6 +1328,12 @@
+         const auto now = std::chrono::steady_clock::now();
+         const auto before = session->privacy_control_activity.exchange(now, std::memory_order_relaxed);
+         if (now - before >= 1500ms) jrc::privacy_intents::drop_session(session->launch_session_id);
++#ifdef _WIN32
++        if (!session->client_cert.empty() && session->config.controlProtocolType == 13 &&
++            (session->config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2)) {
++          input::observe_canvas_control(session->input, now);
++        }
++#endif
+       }
+ 
+       if (type == jrc::privacy_control_type) {

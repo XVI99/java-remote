@@ -1,0 +1,38 @@
+{
+  "sourceCommit": "3ced505895a5ed9304e46915d419c51670dc403a",
+  "files": {
+    "src/config.h": {
+      "before": "068416786c9841040c307e8f76557cabebf401ee91b54b7fa5c9e98bdf2ba59b",
+      "after": "c5c8b4292fb087e4f88d5cac5b41e5c0955b2e99d2d3467e78db245800cd3594"
+    },
+    "src/config.cpp": {
+      "before": "d602d3eb9f4f23465f502950dd3a887358fa41e25d01a56c9977c7e1a1ea8dee",
+      "after": "01b8420d429434b0cf40d8d8abdafac6e754b00dc4462ec778b4e6faca1279a1"
+    },
+    "src/main.cpp": {
+      "before": "ea9293a16864571b6535bb04383790ccf15ba07edd93366ae57683d177c1fbcb",
+      "after": "573335881acda3ccea8abe9219d393720d4e14594c601aba695a75d1af874aa1"
+    },
+    "src/confighttp.cpp": {
+      "before": "abce8e54a901f873f7a2fd4db3ec0dcee3df322d369c614a98314f2e994a2fdf",
+      "after": "cd56daf2b635de3253df55aaf7d98c6878c553f2995f8f3661dfb7b4d062da61"
+    },
+    "src/entry_handler.cpp": {
+      "before": "3c14cdea31dcba03de1aa6ba23e3b292626b5f9b7f7882c24d126709e78a250a",
+      "after": "e12c6b640223f0a5c1fb53e2aecd228705754351dd1343bb57363b8ed5812a54"
+    },
+    "src/process.cpp": {
+      "before": "66bba45f78cefece5db0f316d24929f36b3df528fa1678cc645facfc121bfeaa",
+      "after": "b529ee7e59d2d3a7081d26ce24e4d0c1721b02d92cf9c060c2e1d6328ec20975"
+    },
+    "src/platform/windows/misc.cpp": {
+      "before": "8266cb823fb2683ff8e99432541a882b66f1cc5c2bdd918c0f71f0b5cc2adbe7",
+      "after": "e63eacae6cafdc468118ffb1961ffe79cc9565b2d84aeff7f86e865c30596cd8"
+    },
+    "src/platform/windows/nvprefs/nvprefs_interface.cpp": {
+      "before": "4c03872c09207547dbadf8734e622392c0c35a44366e846190bd364358028d67",
+      "after": "c80746bd732f1c81f6f2e01631108dbc14b881f710f24d4c4ca86da234f6fe2f"
+    }
+  },
+  "patchSha256": "c555bfb4e2bc5379dcfbcde45890777dba7127e70556135ce7fe1abba8e048b9"
+}

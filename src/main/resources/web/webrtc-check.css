@@ -1,0 +1,21 @@
+:root { color-scheme: dark; font: 16px system-ui,sans-serif; color: #eef3fb; background: #10151d; }
+body { margin: 0; }
+main { max-width: 42rem; padding: 1rem; margin-inline: auto; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1rem; margin: 0 0 .7rem; }
+p { line-height: 1.55; }
+section { padding: 1rem; margin-block: .8rem; border: 1px solid #40526a; border-radius: .6rem; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.status { justify-content: space-between; margin-block: .9rem; }
+.status p { flex: 1 1 12rem; min-width: 0; margin: 0; }
+button, input { box-sizing: border-box; min-height: 44px; border: 1px solid #71849a; border-radius: .35rem; color: inherit; background: #24364a; padding: 0 .7rem; font: inherit; }
+button { font-weight: 650; }
+button:disabled { opacity: .5; }
+#codeInput { width: 8.8rem; background: #151e2b; font-variant-numeric: tabular-nums; }
+.code-card { background: #142b3f; border: 1px solid #45829c; border-radius: .4rem; padding: .75rem; margin-top: .8rem; }
+output { display: block; margin-top: .2rem; font: 700 2rem ui-monospace,monospace; letter-spacing: .14em; }
+[hidden] { display: none !important; }
+video, canvas { width: 100%; max-width: 40rem; height: auto; aspect-ratio: 16 / 9; display: block; background: #000; border-radius: .4rem; }
+.diagnostic { white-space: pre-wrap; line-height: 1.55; overflow-wrap: anywhere; font: inherit; padding: .8rem; background: #182435; border-radius: .4rem; }
+label { display: block; margin-bottom: .4rem; }
+.note { font-size: .9rem; color: #bfcbd9; }

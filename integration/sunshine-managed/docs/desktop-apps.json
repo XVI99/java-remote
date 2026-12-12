@@ -1,0 +1,9 @@
+{
+  "env": {},
+  "apps": [
+    {
+      "name": "Desktop",
+      "exclude-global-prep-cmd": true
+    }
+  ]
+}

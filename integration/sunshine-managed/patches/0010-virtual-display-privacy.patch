@@ -1,0 +1,39 @@
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"physicalCaptureLease":true,"managedPrivacyRequests":true,"virtualDisplayPrivacy":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -554,9 +554,9 @@
+     sleep_overshoot_logger.reset();
+ 
+     const bool bound = has_bound_display();
+-    const bool physical_canvas = jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
+     const bool canvas = jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name);
+-    jrc::physical_capture_lease privacy_capture {(bound || physical_canvas) && !is_hdr()};
++    // The virtual canvas proves the exact device and its live lease before producing any image.
++    jrc::physical_capture_lease privacy_capture {(bound || canvas) && !is_hdr()};
+     bool announced_bound_frame = false;
+     auto next_identity_check = std::chrono::steady_clock::time_point::min();
+     const auto binding_still_matches = [&]() {
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -909,7 +909,7 @@
+     // Tell the client about our supported features
+     auto features = static_cast<uint32_t>(platf::get_capabilities());
+     if (jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name) ||
+-        jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++        jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       features |= jrc::privacy_feature_flag;
+     }
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;

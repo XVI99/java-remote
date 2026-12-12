@@ -1,0 +1,20 @@
+  void jrcPrivacyReport(const resp_https_t &response, const req_https_t &request) {
+    if (!jrcAuthenticateLocal(response, request)) return;
+    const auto client_id=get_client_id(request);
+    const auto token=request->header.find("X-CSRF-Token");
+    if(token==request->header.end()||!validate_csrf_token(response,request,client_id)||
+       !validate_stored_csrf_token(response,request,client_id,token->second)||
+       !check_content_type(response,request,"application/json"))return;
+    const auto body=request->content.string();
+    if(body.size()>1024||!request->parse_query_string().empty()){bad_request(response,"Invalid privacy state");return;}
+    const auto data=nlohmann::json::parse(body,nullptr,false);
+    if(!data.is_object()||!data.contains("session")||!data["session"].is_number_unsigned()||
+       !data.contains("captureEpoch")||!data["captureEpoch"].is_number_unsigned()||
+       !data.contains("grant")||!data["grant"].is_number_unsigned()||!data.contains("request")||!data["request"].is_number_unsigned()||
+       !data.contains("phase")||!data["phase"].is_string()){bad_request(response,"Invalid privacy state");return;}
+    const auto session=data["session"].get<uint64_t>();
+    const jrc::privacy_scope scope{static_cast<uint32_t>(session),data["captureEpoch"].get<uint64_t>()};
+    const bool accepted=session<=UINT32_MAX&&scope==jrcLivePhysicalScope()&&
+      jrc::privacy_report::apply(scope,data["grant"].get<uint64_t>(),data["request"].get<uint64_t>(),data["phase"].get<std::string>());
+    send_response(response,nlohmann::json{{"status",accepted}});
+  }

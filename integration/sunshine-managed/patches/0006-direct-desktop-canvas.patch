@@ -1,0 +1,844 @@
+diff --git a/src/input.cpp b/src/input.cpp
+index 53f2974e..45100d0f 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -335,6 +335,9 @@ namespace input {
+     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout {};  ///< Mouse left button timeout.
+ 
+     input::touch_port_t touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0};  ///< Touch coordinate bounds for the current stream.
++    bool canvas_pointer_valid {};
++    int canvas_pointer_x {};
++    int canvas_pointer_y {};
+ 
+     int32_t accumulated_vscroll_delta {};  ///< Accumulated vscroll delta.
+     int32_t accumulated_hscroll_delta {};  ///< Accumulated hscroll delta.
+@@ -463,7 +466,8 @@ namespace input {
+     BOOST_LOG(debug) << "Apply Shortcut: 0x"sv << util::hex((std::uint8_t) keyCode).to_string_view();
+ 
+     if (keyCode >= VK_F1 && keyCode <= VK_F13) {
+-      if (!jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      if (!jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name) &&
++          !jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+         mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
+       }
+       return 1;
+@@ -752,10 +756,29 @@ namespace input {
+   void refresh_touch_port(std::shared_ptr<input_t> &input) {
+     auto &touch_port_event = input->touch_port_event;
+     if (touch_port_event->peek()) {
+-      input->touch_port = *touch_port_event->pop();
++      auto port = touch_port_event->pop();
++      if (port->output_name != input->touch_port.output_name) input->canvas_pointer_valid = false;
++      input->touch_port = *port;
+     }
+   }
+ 
++  bool canvas_mode() {
++    return jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
++  }
++
++  bool canvas_input_ready(std::shared_ptr<input_t> &input, bool pointer) {
++    if (!canvas_mode()) return true;
++#ifdef _WIN32
++    refresh_touch_port(input);
++    const auto &view = input->touch_port.output_name;
++    if (!pointer) return jrc::canvas_view_live(view);
++    return input->canvas_pointer_valid &&
++           jrc::canvas_cursor_matches(view, input->canvas_pointer_x, input->canvas_pointer_y);
++#else
++    return false;
++#endif
++  }
++
+   /**
+    * @brief Turn a point on a rotated output into the output's own orientation.
+    * @details A rotated output is captured in its native orientation, so a point read off the stream is in that
+@@ -809,7 +832,7 @@ namespace input {
+    * @param packet Protocol packet being processed.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_REL_MOUSE_MOVE_PACKET packet) {
+-    if (!config::input.mouse) {
++    if (!config::input.mouse || canvas_mode()) {
+       return;
+     }
+ 
+@@ -851,6 +874,10 @@ namespace input {
+     auto offsetX = touch_port.client_offsetX;
+     auto offsetY = touch_port.client_offsetY;
+ 
++    if (canvas_mode() && (x < offsetX || y < offsetY ||
++                          x >= (size.first * scalarX) - offsetX || y >= (size.second * scalarY) - offsetY)) {
++      return std::nullopt;
++    }
+     x = std::clamp(x, offsetX, (size.first * scalarX) - offsetX);
+     y = std::clamp(y, offsetY, (size.second * scalarY) - offsetY);
+ 
+@@ -923,7 +950,11 @@ namespace input {
+       return;
+     }
+ 
+-    if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
++    const bool is_canvas = canvas_mode();
++    if (is_canvas) {
++      input->canvas_pointer_valid = false;
++      input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
++    } else if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
+       input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
+     }
+ 
+@@ -948,6 +979,13 @@ namespace input {
+ 
+     auto &touch_port = input->touch_port;
+ 
++    if (is_canvas) {
++#ifdef _WIN32
++      input->canvas_pointer_valid = jrc::move_canvas_cursor(touch_port.output_name, tpcoords->first, tpcoords->second,
++                                                          input->canvas_pointer_x, input->canvas_pointer_y);
++#endif
++      return;
++    }
+     const auto [x_out, y_out] = rotate_to_output({tpcoords->first - touch_port.offset_x, tpcoords->second - touch_port.offset_y}, touch_port);
+     platf::abs_mouse(platf_input, platform_touch_port(touch_port), x_out + touch_port.offset_x, y_out + touch_port.offset_y);
+   }
+@@ -964,6 +1002,7 @@ namespace input {
+     }
+ 
+     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
++    if (!release && !canvas_input_ready(input, true)) return;
+     auto button = util::endian::big(packet->button);
+     if (button > 0 && button < mouse_press.size()) {
+       if (mouse_press[button] != release) {
+@@ -1237,6 +1276,7 @@ namespace input {
+     }
+ 
+     auto release = util::endian::little(packet->header.magic) == KEY_UP_EVENT_MAGIC;
++    if (!release && !canvas_input_ready(input, false)) return;
+     // Keycodes carrying the legacy 0x8000 flag are normalized Windows virtual-key
+     // codes for which only the low byte is significant. Non-normalized keycodes
+     // (such as the Undo/Cut/Copy/Paste editing keys) are interpreted as-is.
+@@ -1335,7 +1375,7 @@ namespace input {
+    * @param packet The scroll packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PNV_SCROLL_PACKET packet) {
+-    if (!config::input.mouse) {
++    if (!config::input.mouse || !canvas_input_ready(input, true)) {
+       return;
+     }
+ 
+@@ -1358,7 +1398,7 @@ namespace input {
+    * @param packet The scroll packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_HSCROLL_PACKET packet) {
+-    if (!config::input.mouse) {
++    if (!config::input.mouse || !canvas_input_ready(input, true)) {
+       return;
+     }
+ 
+@@ -1380,8 +1420,8 @@ namespace input {
+    *
+    * @param packet Protocol packet being processed.
+    */
+-  void passthrough(const NV_UNICODE_PACKET *packet) {
+-    if (!config::input.keyboard) {
++  void passthrough(std::shared_ptr<input_t> &input, const NV_UNICODE_PACKET *packet) {
++    if (!config::input.keyboard || !canvas_input_ready(input, false)) {
+       return;
+     }
+ 
+@@ -1538,6 +1578,7 @@ namespace input {
+    * @param packet The touch packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_TOUCH_PACKET packet) {
++    if (canvas_mode()) return;
+     const auto pointer_data = prepare_absolute_pointer_data(input, packet);
+     if (!pointer_data) {
+       return;
+@@ -1563,6 +1604,7 @@ namespace input {
+    * @param packet The pen packet.
+    */
+   void passthrough(std::shared_ptr<input_t> &input, PSS_PEN_PACKET packet) {
++    if (canvas_mode()) return;
+     const auto pointer_data = prepare_absolute_pointer_data(input, packet);
+     if (!pointer_data) {
+       return;
+@@ -2256,7 +2298,7 @@ namespace input {
+         passthrough(input, (PNV_KEYBOARD_PACKET) payload);
+         break;
+       case UTF8_TEXT_EVENT_MAGIC:
+-        passthrough(static_cast<const NV_UNICODE_PACKET *>(static_cast<const void *>(payload)));
++        passthrough(input, static_cast<const NV_UNICODE_PACKET *>(static_cast<const void *>(payload)));
+         break;
+       case MULTI_CONTROLLER_MAGIC_GEN5:
+         passthrough(input, (PNV_MULTI_CONTROLLER_PACKET) payload);
+diff --git a/src/jrc_display_target.hpp b/src/jrc_display_target.hpp
+index 594257b8..2f9670ce 100644
+--- a/src/jrc_display_target.hpp
++++ b/src/jrc_display_target.hpp
+@@ -4,8 +4,19 @@
+ 
+ namespace jrc {
+   inline constexpr std::string_view display_target_prefix = "jrc-target:";
++  inline constexpr std::string_view canvas_target_prefix = "jrc-canvas:";
+ 
+   inline bool has_display_target(bool managed, std::string_view output) {
+     return managed && output.starts_with(display_target_prefix);
+   }
++
++  inline bool has_canvas_target(bool managed, std::string_view output) {
++    return managed && output.starts_with(canvas_target_prefix);
++  }
++
++#ifdef _WIN32
++  bool canvas_view_live(std::string_view view);
++  bool move_canvas_cursor(std::string_view view, float x, float y, int &desktop_x, int &desktop_y);
++  bool canvas_cursor_matches(std::string_view view, int desktop_x, int desktop_y);
++#endif
+ }
+diff --git a/src/main.cpp b/src/main.cpp
+index befb85cf..c8085564 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"directDisplayCanvas":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 6847e701..4cb4788a 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -26,6 +26,7 @@
+ 
+ // local includes
+ #include "config.h"
++#include "jrc_display_target.hpp"
+ #include "display_device.h"
+ #include "file_handler.h"
+ #include "globals.h"
+@@ -1415,7 +1416,8 @@ namespace nvhttp {
+     auto appid = util::from_view(get_arg(args, "appid"));
+ 
+     auto current_appid = proc::proc.running();
+-    if (current_appid > 0) {
++    if (current_appid > 0 || (jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name) &&
++                             rtsp_stream::session_count() != 0)) {
+       tree.put("root.resume", 0);
+       tree.put("root.<xmlattr>.status_code", 400);
+       tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
+@@ -1536,6 +1538,12 @@ namespace nvhttp {
+     // so we should use it if it's present in the args and there are
+     // no active sessions we could be interfering with.
+     const bool no_active_sessions {rtsp_stream::session_count() == 0};
++    if (!no_active_sessions && jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      tree.put("root.resume", 0);
++      tree.put("root.<xmlattr>.status_code", 409);
++      tree.put("root.<xmlattr>.status_message", "The JavaRemote desktop canvas already has a viewer");
++      return;
++    }
+     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+diff --git a/src/platform/windows/display.h b/src/platform/windows/display.h
+index 8f5e9a7c..0c36ba44 100644
+--- a/src/platform/windows/display.h
++++ b/src/platform/windows/display.h
+@@ -736,6 +736,8 @@ namespace platf::dxgi {
+      */
+     capture_e release_snapshot() override;
+ 
++    void draw_cursor(img_t &image);
++
+     duplication_t dup;  ///< Desktop Duplication session used to acquire frames.
+     sampler_state_t sampler_linear;  ///< Sampler linear.
+ 
+@@ -754,6 +756,8 @@ namespace platf::dxgi {
+     std::variant<std::monostate, texture2d_t, std::shared_ptr<platf::img_t>> last_frame_variant;  ///< Last frame variant.
+   };
+ 
++  std::shared_ptr<display_t> create_display_canvas(const ::video::config_t &config);
++
+   /**
+    * Display duplicator that uses the Windows.Graphics.Capture API.
+    */
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index 76df879e..5d47261f 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -3,8 +3,10 @@
+  * @brief Definitions for the Windows display base code.
+  */
+ // standard includes
++#include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <mutex>
+ #include <optional>
+ #include <thread>
+ #include <utility>
+@@ -45,6 +47,7 @@ enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
+ using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  ///< GPU preference query state reported by D3DKMT.
+ 
+ #include "display.h"
++#include "jrc_canvas.h"
+ #include "misc.h"
+ #include "src/config.h"
+ #include "src/display_device.h"
+@@ -62,12 +65,6 @@ namespace {
+     return jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name);
+   }
+ 
+-  struct bound_display_t {
+-    LUID adapter;
+-    std::wstring name;
+-    RECT bounds;
+-  };
+-
+   bool same_adapter(LUID a, LUID b) {
+     return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+   }
+@@ -76,8 +73,7 @@ namespace {
+     return (connector <= 14 && connector != 7) || connector == 18 || connector == 0x80000000;
+   }
+ 
+-  std::optional<bound_display_t> resolve_bound_display() {
+-    const auto hex = std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size());
++  std::optional<jrc::canvas_tile_t> resolve_display_target(std::string_view hex, size_t approved_count = 0) {
+     if (hex.empty() || hex.size() > 1024 || hex.size() % 2 != 0) {
+       return std::nullopt;
+     }
+@@ -111,7 +107,10 @@ namespace {
+       return std::nullopt;
+     }
+     paths.resize(path_count);
+-    std::optional<bound_display_t> result;
++    if (approved_count && path_count != approved_count) {
++      return std::nullopt;
++    }
++    std::optional<jrc::canvas_tile_t> result;
+     for (const auto &record : paths) {
+       const auto &target = record.targetInfo;
+       DISPLAYCONFIG_TARGET_DEVICE_NAME identity {};
+@@ -153,17 +152,118 @@ namespace {
+       }
+       RECT bounds {geometry.position.x, geometry.position.y, geometry.position.x + static_cast<LONG>(geometry.width),
+                    geometry.position.y + static_cast<LONG>(geometry.height)};
+-      result = bound_display_t {source.adapterId, name.viewGdiDeviceName, bounds};
++      result = jrc::canvas_tile_t {source.adapterId, name.viewGdiDeviceName, bounds};
+     }
+     return result;
+   }
+ 
+-  bool matches_bound_display(const bound_display_t &binding, const DXGI_OUTPUT_DESC &desc, LUID adapter) {
++  std::optional<jrc::canvas_tile_t> resolve_bound_display() {
++    return resolve_display_target(std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size()));
++  }
++
++  bool matches_bound_display(const jrc::canvas_tile_t &binding, const DXGI_OUTPUT_DESC &desc, LUID adapter) {
+     return desc.AttachedToDesktop && binding.name == desc.DeviceName && same_adapter(binding.adapter, adapter) &&
+            EqualRect(&binding.bounds, &desc.DesktopCoordinates);
+   }
+ }
+ 
++namespace jrc {
++  std::optional<canvas_layout_t> resolve_canvas_layout() {
++    auto tokens = std::string_view(config::video.output_name).substr(canvas_target_prefix.size());
++    const auto count = 1 + std::count(tokens.begin(), tokens.end(), '|');
++    if (count < 2 || count > 8) return std::nullopt;
++
++    canvas_layout_t layout {};
++    while (true) {
++      const auto separator = tokens.find('|');
++      auto tile = resolve_display_target(tokens.substr(0, separator), count);
++      if (!tile) return std::nullopt;
++      for (const auto &previous : layout.tiles) {
++        RECT intersection {};
++        if (!same_adapter(tile->adapter, previous.adapter) || IntersectRect(&intersection, &tile->bounds, &previous.bounds)) {
++          return std::nullopt;
++        }
++      }
++      RECT combined {};
++      UnionRect(&combined, &layout.bounds, &tile->bounds);
++      layout.bounds = combined;
++      layout.tiles.emplace_back(std::move(*tile));
++      if (separator == std::string_view::npos) break;
++      tokens.remove_prefix(separator + 1);
++    }
++
++    const auto width = layout.bounds.right - layout.bounds.left;
++    const auto height = layout.bounds.bottom - layout.bounds.top;
++    // CCD reports physical desktop coordinates independently of the caller's DPI awareness.
++    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || int64_t(width) * height > 16'777'216) {
++      return std::nullopt;
++    }
++    return layout;
++  }
++
++  bool same_canvas_layout(const canvas_layout_t &first, const canvas_layout_t &second) {
++    return first.tiles.size() == second.tiles.size() && EqualRect(&first.bounds, &second.bounds) &&
++           std::equal(first.tiles.begin(), first.tiles.end(), second.tiles.begin(), [](const auto &a, const auto &b) {
++             return a.name == b.name && same_adapter(a.adapter, b.adapter) && EqualRect(&a.bounds, &b.bounds);
++           });
++  }
++
++  namespace {
++    std::mutex view_mutex;
++    std::string active_view;
++    canvas_layout_t active_layout {};
++    std::chrono::steady_clock::time_point view_deadline {};
++
++    bool live_view(std::string_view view) {
++      return !view.empty() && view == active_view && std::chrono::steady_clock::now() < view_deadline;
++    }
++
++    bool on_canvas_tile(const POINT &point) {
++      return std::any_of(active_layout.tiles.begin(), active_layout.tiles.end(),
++                        [&](const auto &tile) { return PtInRect(&tile.bounds, point); });
++    }
++  }
++
++  void publish_canvas_view(std::string_view view, const canvas_layout_t &layout) {
++    std::lock_guard lock {view_mutex};
++    active_layout = layout;
++    active_view = view;
++    view_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
++  }
++
++  void withdraw_canvas_view(std::string_view view) {
++    std::lock_guard lock {view_mutex};
++    if (view == active_view) active_view.clear();
++  }
++
++  bool canvas_view_live(std::string_view view) {
++    std::lock_guard lock {view_mutex};
++    return live_view(view);
++  }
++
++  bool move_canvas_cursor(std::string_view view, float x, float y, int &desktop_x, int &desktop_y) {
++    std::lock_guard lock {view_mutex};
++    if (!live_view(view) || !std::isfinite(x) || !std::isfinite(y) ||
++        x < 0 || y < 0 || x >= active_layout.bounds.right - active_layout.bounds.left ||
++        y >= active_layout.bounds.bottom - active_layout.bounds.top) {
++      return false;
++    }
++    const POINT point {active_layout.bounds.left + static_cast<LONG>(x),
++                       active_layout.bounds.top + static_cast<LONG>(y)};
++    if (!on_canvas_tile(point) || !SetPhysicalCursorPos(point.x, point.y)) return false;
++    desktop_x = point.x;
++    desktop_y = point.y;
++    return true;
++  }
++
++  bool canvas_cursor_matches(std::string_view view, int desktop_x, int desktop_y) {
++    std::lock_guard lock {view_mutex};
++    POINT cursor {};
++    return live_view(view) && GetPhysicalCursorPos(&cursor) &&
++           cursor.x == desktop_x && cursor.y == desktop_y && on_canvas_tile(cursor);
++  }
++}
++
+ namespace platf::dxgi {
+   namespace bp = boost::process::v1;
+ 
+@@ -372,6 +472,7 @@ namespace platf::dxgi {
+     sleep_overshoot_logger.reset();
+ 
+     const bool bound = has_bound_display();
++    const bool canvas = jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
+     bool announced_bound_frame = false;
+     auto next_identity_check = std::chrono::steady_clock::time_point::min();
+     const auto binding_still_matches = [&]() {
+@@ -394,7 +495,7 @@ namespace platf::dxgi {
+       // display or GPU changes. We should reinit to examine the updated state of
+       // the display subsystem. It is recommended to call this once per frame.
+       if (!factory->IsCurrent()) {
+-        return bound ? capture_e::capture_error : capture_e::reinit;
++        return bound || canvas ? capture_e::capture_error : capture_e::reinit;
+       }
+       if (!binding_still_matches()) {
+         BOOST_LOG(warning) << "JavaRemote display target changed while streaming";
+@@ -469,7 +570,7 @@ namespace platf::dxgi {
+         }
+       }
+ 
+-      if (bound && status == capture_e::reinit) {
++      if ((bound || canvas) && status == capture_e::reinit) {
+         return capture_e::capture_error;
+       }
+       switch (status) {
+@@ -1188,6 +1289,9 @@ namespace platf {
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
++    if (jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      return hwdevice_type == mem_type_e::dxgi ? dxgi::create_display_canvas(config) : nullptr;
++    }
+     if (config::video.capture == "ddx" || config::video.capture.empty()) {
+       if (hwdevice_type == mem_type_e::dxgi) {
+         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
+@@ -1225,7 +1329,7 @@ namespace platf {
+   }
+ 
+   std::vector<std::string> display_names(mem_type_e) {
+-    if (has_bound_display()) {
++    if (has_bound_display() || jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       // Keep the slot stable across refreshes. init() resolves and proves the target again.
+       return {config::video.output_name};
+     }
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index 917c5c39..79c0cc80 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -23,6 +23,7 @@ extern "C" {
+ 
+ // local includes
+ #include "display.h"
++#include "jrc_canvas.h"
+ #include "misc.h"
+ #include "src/config.h"
+ #include "src/logging.h"
+@@ -1660,37 +1661,6 @@ namespace platf::dxgi {
+         }
+     }
+ 
+-    auto blend_cursor = [&](img_d3d_t &d3d_img) {
+-      device_ctx->VSSetShader(cursor_vs.get(), nullptr, 0);
+-      device_ctx->PSSetShader(cursor_ps.get(), nullptr, 0);
+-      device_ctx->OMSetRenderTargets(1, &d3d_img.capture_rt, nullptr);
+-
+-      if (cursor_alpha.texture.get()) {
+-        // Perform an alpha blending operation
+-        device_ctx->OMSetBlendState(blend_alpha.get(), nullptr, 0xFFFFFFFFu);
+-
+-        device_ctx->PSSetShaderResources(0, 1, &cursor_alpha.input_res);
+-        device_ctx->RSSetViewports(1, &cursor_alpha.cursor_view);
+-        device_ctx->Draw(3, 0);
+-      }
+-
+-      if (cursor_xor.texture.get()) {
+-        // Perform an invert blending without touching alpha values
+-        device_ctx->OMSetBlendState(blend_invert.get(), nullptr, 0x00FFFFFFu);
+-
+-        device_ctx->PSSetShaderResources(0, 1, &cursor_xor.input_res);
+-        device_ctx->RSSetViewports(1, &cursor_xor.cursor_view);
+-        device_ctx->Draw(3, 0);
+-      }
+-
+-      device_ctx->OMSetBlendState(blend_disable.get(), nullptr, 0xFFFFFFFFu);
+-
+-      ID3D11RenderTargetView *emptyRenderTarget = nullptr;
+-      device_ctx->OMSetRenderTargets(1, &emptyRenderTarget, nullptr);
+-      device_ctx->RSSetViewports(0, nullptr);
+-      ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
+-      device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
+-    };
+ 
+     switch (out_frame_action) {
+       case ofa::forward_last_img:
+@@ -1726,7 +1696,7 @@ namespace platf::dxgi {
+           }
+ 
+           device_ctx->CopyResource(d3d_img->capture_texture.get(), p_surface->get());
+-          blend_cursor(*d3d_img);
++          draw_cursor(*d3d_img);
+           break;
+         }
+ 
+@@ -1752,7 +1722,7 @@ namespace platf::dxgi {
+           }
+ 
+           if (blend_mouse_cursor_flag) {
+-            blend_cursor(*d3d_img);
++            draw_cursor(*d3d_img);
+           }
+ 
+           break;
+@@ -1771,6 +1741,39 @@ namespace platf::dxgi {
+     return capture_e::ok;
+   }
+ 
++  void display_ddup_vram_t::draw_cursor(img_t &image) {
++    auto &d3d_img = static_cast<img_d3d_t &>(image);
++    device_ctx->VSSetShader(cursor_vs.get(), nullptr, 0);
++    device_ctx->PSSetShader(cursor_ps.get(), nullptr, 0);
++    device_ctx->OMSetRenderTargets(1, &d3d_img.capture_rt, nullptr);
++
++    if (cursor_alpha.texture.get()) {
++      // Perform an alpha blending operation
++      device_ctx->OMSetBlendState(blend_alpha.get(), nullptr, 0xFFFFFFFFu);
++
++      device_ctx->PSSetShaderResources(0, 1, &cursor_alpha.input_res);
++      device_ctx->RSSetViewports(1, &cursor_alpha.cursor_view);
++      device_ctx->Draw(3, 0);
++    }
++
++    if (cursor_xor.texture.get()) {
++      // Perform an invert blending without touching alpha values
++      device_ctx->OMSetBlendState(blend_invert.get(), nullptr, 0x00FFFFFFu);
++
++      device_ctx->PSSetShaderResources(0, 1, &cursor_xor.input_res);
++      device_ctx->RSSetViewports(1, &cursor_xor.cursor_view);
++      device_ctx->Draw(3, 0);
++    }
++
++    device_ctx->OMSetBlendState(blend_disable.get(), nullptr, 0xFFFFFFFFu);
++
++    ID3D11RenderTargetView *emptyRenderTarget = nullptr;
++    device_ctx->OMSetRenderTargets(1, &emptyRenderTarget, nullptr);
++    device_ctx->RSSetViewports(0, nullptr);
++    ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
++    device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
++  }
++
+   capture_e display_ddup_vram_t::release_snapshot() {
+     return dup.release_frame();
+   }
+@@ -1922,6 +1925,214 @@ namespace platf::dxgi {
+     return 0;
+   }
+ 
++  namespace {
++    class display_canvas_vram_t final: public display_ddup_vram_t {
++    public:
++      int init(const ::video::config_t &config) {
++        if (config.dynamicRange) {
++          BOOST_LOG(debug) << "JavaRemote combined desktop uses 8-bit SDR capture";
++          return -1;
++        }
++        auto candidate = jrc::resolve_canvas_layout();
++        if (!candidate) {
++          BOOST_LOG(warning) << "JavaRemote canvas needs the approved extended physical displays on one capture adapter";
++          return -1;
++        }
++        layout = std::move(*candidate);
++        const auto &first = layout.tiles.front();
++        if (display_ddup_vram_t::init(config, utf_utils::to_utf8(first.name))) return -1;
++
++        DXGI_ADAPTER_DESC1 device_identity {};
++        if (FAILED(adapter->GetDesc1(&device_identity)) ||
++            device_identity.AdapterLuid.HighPart != first.adapter.HighPart ||
++            device_identity.AdapterLuid.LowPart != first.adapter.LowPart) {
++          return -1;
++        }
++        const auto verified = jrc::resolve_canvas_layout();
++        if (!verified || !jrc::same_canvas_layout(layout, *verified)) return -1;
++
++        sources.push_back({&dup, nullptr, false});
++        for (size_t i = 1; i < layout.tiles.size(); ++i) {
++          auto extra = open_output(layout.tiles[i]);
++          if (!extra) return -1;
++          sources.push_back({extra.get(), std::move(extra), false});
++        }
++
++        width = width_before_rotation = layout.bounds.right - layout.bounds.left;
++        height = height_before_rotation = layout.bounds.bottom - layout.bounds.top;
++        env_width = width;
++        env_height = height;
++        offset_x = offset_y = 0;
++        capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
++        output_name = "jrc-canvas-view:" + std::to_string(++view_sequence);
++
++        D3D11_TEXTURE2D_DESC texture {};
++        texture.Width = width;
++        texture.Height = height;
++        texture.MipLevels = texture.ArraySize = texture.SampleDesc.Count = 1;
++        texture.Format = capture_format;
++        texture.Usage = D3D11_USAGE_DEFAULT;
++        texture.BindFlags = D3D11_BIND_RENDER_TARGET;
++        if (FAILED(device->CreateTexture2D(&texture, nullptr, &canvas))) return -1;
++        render_target_t target;
++        if (FAILED(device->CreateRenderTargetView(canvas.get(), nullptr, &target))) return -1;
++        constexpr float black[] {0, 0, 0, 1};
++        device_ctx->ClearRenderTargetView(target.get(), black);
++        return 0;
++      }
++
++      bool is_hdr() override { return false; }
++
++      std::vector<DXGI_FORMAT> get_supported_capture_formats() override {
++        return {DXGI_FORMAT_B8G8R8A8_UNORM};
++      }
++
++      capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *cursor) override {
++        auto withdraw = util::fail_guard([this]() { jrc::withdraw_canvas_view(output_name); });
++        return display_base_t::capture(push, pull, cursor);
++      }
++
++      capture_e release_snapshot() override {
++        // Tile frames are released as soon as their copies are queued on this device.
++        return capture_e::ok;
++      }
++
++      capture_e snapshot(const pull_free_image_cb_t &pull, std::shared_ptr<img_t> &out,
++                         std::chrono::milliseconds timeout, bool cursor_visible) override {
++        const auto deadline = std::chrono::steady_clock::now() + timeout;
++        while (true) {
++          const auto now = std::chrono::steady_clock::now();
++          if (now >= next_layout_check) {
++            const auto current = jrc::resolve_canvas_layout();
++            if (!current || !jrc::same_canvas_layout(layout, *current)) {
++              jrc::withdraw_canvas_view(output_name);
++              BOOST_LOG(warning) << "JavaRemote combined desktop layout changed";
++              return capture_e::capture_error;
++            }
++            next_layout_check = now + 250ms;
++            if (presented) jrc::publish_canvas_view(output_name, layout);
++          }
++          bool changed = false;
++          for (size_t i = 0; i < sources.size(); ++i) {
++            const auto result = update_tile(i, changed);
++            if (result != capture_e::ok) return result;
++          }
++          if (changed && std::all_of(sources.begin(), sources.end(), [](const auto &source) { return source.ready; })) {
++            if (!pull(out)) return capture_e::interrupted;
++            if (complete_img(out.get(), false)) return capture_e::capture_error;
++            auto &image = static_cast<img_d3d_t &>(*out);
++            texture_lock_helper lock {image.capture_mutex.get()};
++            if (!lock.lock()) return capture_e::capture_error;
++            device_ctx->CopyResource(image.capture_texture.get(), canvas.get());
++            if (cursor_visible && pointer_visible) draw_cursor(image);
++            image.blank = false;
++            image.frame_timestamp = std::chrono::steady_clock::now();
++            if (!presented) {
++              jrc::publish_canvas_view(output_name, layout);
++              presented = true;
++              BOOST_LOG(info) << "JavaRemote combined desktop produced live pixels " << width << 'x' << height
++                              << " at " << layout.bounds.left << ',' << layout.bounds.top
++                              << " from " << sources.size() << " physical displays";
++            }
++            return capture_e::ok;
++          }
++          if (std::chrono::steady_clock::now() >= deadline) return capture_e::timeout;
++          std::this_thread::sleep_for(2ms);
++        }
++      }
++
++    private:
++      struct source_t {
++        duplication_t *capture;
++        std::unique_ptr<duplication_t> storage;
++        bool ready;
++      };
++
++      std::unique_ptr<duplication_t> open_output(const jrc::canvas_tile_t &tile) {
++        for (UINT i = 0;; ++i) {
++          output_t candidate;
++          if (FAILED(adapter->EnumOutputs(i, &candidate))) return nullptr;
++          DXGI_OUTPUT_DESC desc {};
++          if (FAILED(candidate->GetDesc(&desc)) || !desc.AttachedToDesktop || tile.name != desc.DeviceName ||
++              !EqualRect(&tile.bounds, &desc.DesktopCoordinates)) continue;
++
++          output1_t output1;
++          auto result = std::make_unique<duplication_t>();
++          if (FAILED(candidate->QueryInterface(IID_IDXGIOutput1, (void **) &output1)) ||
++              FAILED(output1->DuplicateOutput(device.get(), &result->dup))) return nullptr;
++          return result;
++        }
++      }
++
++      capture_e update_tile(size_t index, bool &changed) {
++        auto &source = sources[index];
++        const auto &tile = layout.tiles[index].bounds;
++        DXGI_OUTDUPL_FRAME_INFO frame {};
++        resource_t resource;
++        const auto status = source.capture->next_frame(frame, 0ms, &resource);
++        if (status == capture_e::timeout) return capture_e::ok;
++        if (status != capture_e::ok) return capture_e::capture_error;
++        auto release = util::fail_guard([&]() { source.capture->release_frame(); });
++
++        const auto x = tile.left - layout.bounds.left;
++        const auto y = tile.top - layout.bounds.top;
++        if (!source.ready || frame.LastPresentTime.QuadPart) {
++          texture2d_t pixels;
++          if (!resource || FAILED(resource->QueryInterface(IID_ID3D11Texture2D, (void **) &pixels))) return capture_e::capture_error;
++          D3D11_TEXTURE2D_DESC desc {};
++          pixels->GetDesc(&desc);
++          if (desc.Format != capture_format || desc.Width != tile.right - tile.left || desc.Height != tile.bottom - tile.top) {
++            return capture_e::capture_error;
++          }
++          device_ctx->CopySubresourceRegion(canvas.get(), 0, x, y, 0, pixels.get(), 0, nullptr);
++          source.ready = true;
++          changed = true;
++        }
++
++        // A hidden pointer event on a different output must not erase a newer visible event.
++        const auto time = frame.LastMouseUpdateTime.QuadPart;
++        if (time && time >= cursor_timestamp && (frame.PointerPosition.Visible || cursor_output == index)) {
++          pointer_visible = frame.PointerPosition.Visible;
++          cursor_output = index;
++          cursor_timestamp = time;
++          const int cx = x + frame.PointerPosition.Position.x;
++          const int cy = y + frame.PointerPosition.Position.y;
++          cursor_alpha.set_pos(cx, cy, width, height, display_rotation, pointer_visible);
++          cursor_xor.set_pos(cx, cy, width, height, display_rotation, pointer_visible);
++          changed = true;
++        }
++        if (frame.PointerShapeBufferSize && cursor_output == index) {
++          if (frame.PointerShapeBufferSize > 1024 * 1024) return capture_e::capture_error;
++          util::buffer_t<std::uint8_t> shape_data {frame.PointerShapeBufferSize};
++          DXGI_OUTDUPL_POINTER_SHAPE_INFO shape {};
++          UINT used {};
++          if (FAILED(source.capture->dup->GetFramePointerShape(shape_data.size(), std::begin(shape_data), &used, &shape)) ||
++              !set_cursor_texture(device.get(), cursor_alpha, make_cursor_alpha_image(shape_data, shape), shape) ||
++              !set_cursor_texture(device.get(), cursor_xor, make_cursor_xor_image(shape_data, shape), shape)) {
++            return capture_e::capture_error;
++          }
++          changed = true;
++        }
++        return source.capture->release_frame() == capture_e::ok ? capture_e::ok : capture_e::capture_error;
++      }
++
++      inline static std::atomic<uint64_t> view_sequence {0};
++      jrc::canvas_layout_t layout {};
++      std::vector<source_t> sources;
++      texture2d_t canvas;
++      std::chrono::steady_clock::time_point next_layout_check {};
++      size_t cursor_output {};
++      int64_t cursor_timestamp {};
++      bool pointer_visible {};
++      bool presented {};
++    };
++  }
++
++  std::shared_ptr<display_t> create_display_canvas(const ::video::config_t &config) {
++    auto canvas = std::make_shared<display_canvas_vram_t>();
++    return canvas->init(config) == 0 ? canvas : nullptr;
++  }
++
+   std::shared_ptr<platf::img_t> display_vram_t::alloc_img() {
+     auto img = std::make_shared<img_d3d_t>();
+ 
+diff --git a/src/platform/windows/jrc_canvas.h b/src/platform/windows/jrc_canvas.h
+new file mode 100644
+index 00000000..11951523
+--- /dev/null
++++ b/src/platform/windows/jrc_canvas.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++#include <windows.h>
++
++namespace jrc {
++  struct canvas_tile_t {
++    LUID adapter;
++    std::wstring name;
++    RECT bounds;
++  };
++
++  struct canvas_layout_t {
++    std::vector<canvas_tile_t> tiles;
++    RECT bounds;
++  };
++
++  std::optional<canvas_layout_t> resolve_canvas_layout();
++  bool same_canvas_layout(const canvas_layout_t &first, const canvas_layout_t &second);
++  void publish_canvas_view(std::string_view view, const canvas_layout_t &layout);
++  void withdraw_canvas_view(std::string_view view);
++}

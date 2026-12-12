@@ -1,0 +1,24 @@
+# TEMPLATE ONLY: the adapter substitutes and validates every @...@ value.
+# No password, PIN, private key or certificate content belongs in this file.
+jrc_managed_mode = enabled
+bind_address = @LOOPBACK_OR_TAILNET_IPV4@
+address_family = ipv4
+port = @RESERVED_BASE_PORT@
+file_apps = @OWNED_EXE_PARENT@/config/apps.json
+file_state = @OWNED_EXE_PARENT@/config/state.json
+credentials_file = @OWNED_EXE_PARENT@/config/admin.json
+pkey = @OWNED_EXE_PARENT@/config/credentials/cakey.pem
+cert = @OWNED_EXE_PARENT@/config/credentials/cacert.pem
+log_path = @OWNED_EXE_PARENT@/config/sunshine.log
+stream_audio = disabled
+install_steam_audio_drivers = disabled
+system_tray = disabled
+upnp = disabled
+controller = disabled
+gamepad_driver = none
+dd_configuration_option = disabled
+dd_resolution_option = disabled
+dd_refresh_rate_option = disabled
+dd_hdr_option = disabled
+global_prep_cmd = []
+origin_web_ui_allowed = pc

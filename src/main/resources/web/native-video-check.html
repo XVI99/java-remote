@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>原生视频自检 · giantsRemote</title>
+  <link rel="stylesheet" href="native-video-check.css">
+  <script src="native-video-check.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="tag">giantsRemote · Native · 仅测试</p>
+      <h1>原生视频自检</h1>
+      <p>只接收 Windows 原生发送的合成画面，不传桌面、摄像头、麦克风或声音。不是远控画面。</p>
+    </header>
+
+    <section aria-labelledby="setup-title">
+      <h2 id="setup-title">输入一次性测试码</h2>
+      <ol>
+        <li>Windows：在 giantsRemote 启动器点「原生视频自检」。</li>
+        <li>iPad：在 3 分钟内输入 Windows 显示的 6 位码，点「开始接收」。不用复制粘贴。</li>
+      </ol>
+      <form id="receive" method="post" autocomplete="off" novalidate>
+        <label for="code">6 位测试码</label>
+        <div class="actions">
+          <input id="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" spellcheck="false" placeholder="输入 6 位码">
+          <button id="start" type="submit" disabled>开始接收</button>
+        </div>
+      </form>
+      <noscript>此自检需要开启 JavaScript。</noscript>
+    </section>
+
+    <section aria-labelledby="player-title">
+      <div class="section-heading">
+        <h2 id="player-title">iPad 测试播放器</h2>
+        <button id="stop" type="button" disabled>停止自检</button>
+      </div>
+      <p id="result" role="status">请先在 Windows 启动器生成测试码。</p>
+      <button id="play" type="button" hidden>点按播放</button>
+      <video id="preview" width="640" height="360" autoplay muted playsinline aria-label="从 Windows 原生发送器收到的合成测试画面" hidden></video>
+      <p class="hint">若看到图案在动，说明本轮合成视频已播放，不代表远控视频已启用。</p>
+    </section>
+
+    <section id="details" aria-labelledby="diagnosis-title" hidden>
+      <h2 id="diagnosis-title">连接诊断</h2>
+      <pre id="diagnostic"></pre>
+    </section>
+  </main>
+</body>
+</html>

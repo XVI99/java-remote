@@ -1,0 +1,196 @@
+diff --git a/src/jrc_desktop_services.hpp b/src/jrc_desktop_services.hpp
+index d890cf7d..838deb9a 100644
+--- a/src/jrc_desktop_services.hpp
++++ b/src/jrc_desktop_services.hpp
+@@ -98,6 +98,14 @@ namespace jrc::desktop_services {
+       const std::wstring name=target.monitorFriendlyDeviceName[0]?target.monitorFriendlyDeviceName:source.viewGdiDeviceName;
+       result.push_back({{"id",utf8(source.viewGdiDeviceName)},{"name",utf8(name)},
+                         {"x",rect.left},{"y",rect.top},{"width",rect.right-rect.left},{"height",rect.bottom-rect.top}});
++      if (tiles.size() >= 2 && jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++        for (const auto &tile : tiles) {
++          if (tile.name != source.viewGdiDeviceName) continue;
++          const auto key = jrc::screen_key(tile);
++          if (key) result.back()["screenKey"] = std::to_string(key);
++          break;
++        }
++      }
+     }
+     return result;
+   }
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index d7cad93b..257b13eb 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -544,6 +544,16 @@ namespace nvhttp {
+     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
+ 
+     launch_session->id = ++session_id_counter;
++#ifdef _WIN32
++    const auto selector = get_arg(args, "jrcScreen", "");
++    if (!selector.empty()) {
++      uint64_t key = 0;
++      if (owner.cert.empty() || !jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name) ||
++          selector.size() > 20 || !jrc::desktop_services::number(selector, key) || !key ||
++          std::to_string(key) != selector || !jrc::capture_canvas(key)) return {};
++      launch_session->jrc_screen = key;
++    }
++#endif
+ 
+     auto rikey = util::from_hex_vec(get_arg(args, "rikey"), true);
+     std::copy(rikey.cbegin(), rikey.cend(), std::back_inserter(launch_session->gcm_key));
+@@ -1482,6 +1492,12 @@ namespace nvhttp {
+ 
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     auto launch_session = make_launch_session(host_audio, args, owner);
++    if (!launch_session) {
++      tree.put("root.<xmlattr>.status_code", 409);
++      tree.put("root.<xmlattr>.status_message", "Selected display unavailable");
++      return;
++    }
++    if (launch_session->jrc_screen) tree.put("root.jrcScreen", std::to_string(launch_session->jrc_screen));
+ 
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1603,6 +1619,12 @@ namespace nvhttp {
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+     const auto launch_session = make_launch_session(host_audio, args, owner);
++    if (!launch_session) {
++      tree.put("root.<xmlattr>.status_code", 409);
++      tree.put("root.<xmlattr>.status_message", "Selected display unavailable");
++      return;
++    }
++    if (launch_session->jrc_screen) tree.put("root.jrcScreen", std::to_string(launch_session->jrc_screen));
+ 
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+index f179eddc..af52952d 100644
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -1934,7 +1934,8 @@ namespace platf::dxgi {
+           BOOST_LOG(debug) << "JavaRemote combined desktop uses 8-bit SDR capture";
+           return -1;
+         }
+-        auto candidate = jrc::resolve_canvas_layout();
++        selected_screen = config.jrc_screen;
++        auto candidate = jrc::capture_canvas(selected_screen);
+         if (!candidate) {
+           BOOST_LOG(warning) << (jrc::has_virtual_target(config::sunshine.jrc_managed_mode, config::video.output_name)
+                                  ? "JavaRemote virtual display target is unavailable"
+@@ -1954,7 +1955,7 @@ namespace platf::dxgi {
+             first.name != output_identity.DeviceName || !EqualRect(&first.bounds, &output_identity.DesktopCoordinates)) {
+           return -1;
+         }
+-        const auto verified = jrc::resolve_canvas_layout();
++        const auto verified = jrc::capture_canvas(selected_screen);
+         if (!verified || !jrc::same_canvas_layout(layout, *verified)) return -1;
+ 
+         sources.push_back({&dup, nullptr, false});
+@@ -2009,7 +2010,7 @@ namespace platf::dxgi {
+         while (true) {
+           const auto now = std::chrono::steady_clock::now();
+           if (now >= next_layout_check) {
+-            const auto current = jrc::resolve_canvas_layout();
++            const auto current = jrc::capture_canvas(selected_screen);
+             if (!current || !jrc::same_canvas_layout(layout, *current)) {
+               jrc::withdraw_canvas_view(output_name);
+               BOOST_LOG(warning) << "JavaRemote combined desktop layout changed";
+@@ -2128,6 +2129,7 @@ namespace platf::dxgi {
+ 
+       inline static std::atomic<uint64_t> view_sequence {0};
+       jrc::canvas_layout_t layout {};
++      uint64_t selected_screen {};
+       std::vector<source_t> sources;
+       texture2d_t canvas;
+       std::chrono::steady_clock::time_point next_layout_check {};
+diff --git a/src/platform/windows/jrc_canvas.h b/src/platform/windows/jrc_canvas.h
+index a7e2253b..b2e08b96 100644
+--- a/src/platform/windows/jrc_canvas.h
++++ b/src/platform/windows/jrc_canvas.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <optional>
++#include <cstdint>
++#include <utility>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -21,6 +23,40 @@ namespace jrc {
+   };
+ 
+   std::optional<canvas_layout_t> resolve_canvas_layout();
++
++  // Opaque layout selector, never an authorization credential. Only match against
++  // the host's already validated physical tiles, not arbitrary OS display names.
++  inline uint64_t screen_key(const canvas_tile_t &tile) {
++    uint64_t key = 14695981039346656037ULL;
++    auto mix = [&key](uint32_t v) { key = (key ^ v) * 1099511628211ULL; };
++    for (unsigned char c : tile.target_path) mix(c);
++    for (wchar_t c : tile.name) mix(static_cast<uint32_t>(c));
++    for (auto v : {tile.bounds.left, tile.bounds.top, tile.bounds.right, tile.bounds.bottom})
++      mix(static_cast<uint32_t>(v));
++    return key;
++  }
++
++  inline bool narrow_canvas(canvas_layout_t &layout, uint64_t key) {
++    if (!key) return true;
++    if (!layout.virtual_lease.empty() || layout.tiles.size() < 2) return false;
++    std::optional<canvas_tile_t> selected;
++    for (const auto &tile : layout.tiles) {
++      if (screen_key(tile) != key) continue;
++      if (selected) return false;
++      selected = tile;
++    }
++    if (!selected) return false;
++    layout.bounds = selected->bounds;
++    layout.tiles.clear();
++    layout.tiles.push_back(std::move(*selected));
++    return true;
++  }
++
++  inline std::optional<canvas_layout_t> capture_canvas(uint64_t key) {
++    auto current = resolve_canvas_layout();
++    if (!current || !narrow_canvas(*current, key)) return std::nullopt;
++    return current;
++  }
+   bool same_canvas_layout(const canvas_layout_t &first, const canvas_layout_t &second);
+   void publish_canvas_view(std::string_view view, const canvas_layout_t &layout);
+   void withdraw_canvas_view(std::string_view view);
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+index 58713cde..2095d852 100644
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -1198,6 +1198,7 @@ namespace rtsp_stream {
+ 
+       config.monitor.height = (int) util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
+       config.monitor.width = (int) util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
++      config.monitor.jrc_screen = session.jrc_screen;
+ 
+       // Optionally cap the encode resolution below what the client requested: encoder latency
+       // scales with pixel count, and the capture backend already scales to the encode resolution.
+diff --git a/src/rtsp.h b/src/rtsp.h
+index 792ecacb..80067472 100644
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -108,6 +108,7 @@ namespace rtsp_stream {
+     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
+     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
+     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
++    uint64_t jrc_screen {};  ///< Zero preserves the complete approved canvas.
+   };
+ 
+   /**
+diff --git a/src/video.h b/src/video.h
+index 64bac6ae..2ca97973 100644
+--- a/src/video.h
++++ b/src/video.h
+@@ -60,6 +60,7 @@ namespace video {
+     int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
+     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
+     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
++    uint64_t jrc_screen {};  ///< Optional paired, session-local capture selection.
+   };
+ 
+   /**

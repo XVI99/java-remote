@@ -1,0 +1,312 @@
+diff --git a/src/input.cpp b/src/input.cpp
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -467,7 +467,7 @@
+ 
+     if (keyCode >= VK_F1 && keyCode <= VK_F13) {
+       if (!jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name) &&
+-          !jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++          !jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+         mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
+       }
+       return 1;
+@@ -763,7 +763,7 @@
+   }
+ 
+   bool canvas_mode() {
+-    return jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
++    return jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name);
+   }
+ 
+   bool canvas_input_ready(std::shared_ptr<input_t> &input, bool pointer) {
+diff --git a/src/jrc_display_target.hpp b/src/jrc_display_target.hpp
+--- a/src/jrc_display_target.hpp
++++ b/src/jrc_display_target.hpp
+@@ -5,6 +5,7 @@
+ namespace jrc {
+   inline constexpr std::string_view display_target_prefix = "jrc-target:";
+   inline constexpr std::string_view canvas_target_prefix = "jrc-canvas:";
++  inline constexpr std::string_view virtual_target_prefix = "jrc-vdd:";
+ 
+   inline bool has_display_target(bool managed, std::string_view output) {
+     return managed && output.starts_with(display_target_prefix);
+@@ -14,6 +15,14 @@
+     return managed && output.starts_with(canvas_target_prefix);
+   }
+ 
++  inline bool has_virtual_target(bool managed, std::string_view output) {
++    return managed && output.starts_with(virtual_target_prefix);
++  }
++
++  inline bool uses_canvas_view(bool managed, std::string_view output) {
++    return has_canvas_target(managed, output) || has_virtual_target(managed, output);
++  }
++
+ #ifdef _WIN32
+   bool canvas_view_live(std::string_view view);
+   bool move_canvas_cursor(std::string_view view, float x, float y, int &desktop_x, int &desktop_y);
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -21,6 +21,7 @@
+ // lib includes
+ #include <boost/algorithm/string/join.hpp>
+ #include <MinHook.h>
++#include <setupapi.h>
+ 
+ // local includes
+ #include "utf_utils.h"
+@@ -74,8 +75,8 @@
+     return (connector <= 14 && connector != 7) || connector == 18 || connector == 0x80000000;
+   }
+ 
+-  std::optional<jrc::canvas_tile_t> resolve_display_target(std::string_view hex, size_t approved_count = 0) {
+-    if (hex.empty() || hex.size() > 1024 || hex.size() % 2 != 0) {
++  std::optional<std::string> decode_display_identity(std::string_view hex, size_t max_bytes) {
++    if (hex.empty() || hex.size() > max_bytes * 2 || hex.size() % 2 != 0) {
+       return std::nullopt;
+     }
+     const auto nibble = [](char c) {
+@@ -83,19 +84,62 @@
+       if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+       return -1;
+     };
+-    std::string path;
++    std::string decoded;
++    decoded.reserve(hex.size() / 2);
+     for (size_t i = 0; i < hex.size(); i += 2) {
+       const auto hi = nibble(hex[i]);
+       const auto lo = nibble(hex[i + 1]);
+       if (hi < 0 || lo < 0 || (hi == 0 && lo == 0)) {
+         return std::nullopt;
+       }
+-      path += static_cast<char>(16 * hi + lo);
+-    }
+-    if (!path.starts_with(R"(\\?\DISPLAY#)")) {
++      decoded += static_cast<char>(16 * hi + lo);
++    }
++    return decoded;
++  }
++
++  bool vdd_adapter_matches(LUID adapter, const std::wstring &expected_instance) {
++    DISPLAYCONFIG_ADAPTER_NAME name {};
++    name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, sizeof(name), adapter, 0};
++    if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || !name.adapterDevicePath[0]) return false;
++    const auto devices = SetupDiCreateDeviceInfoList(nullptr, nullptr);
++    if (devices == INVALID_HANDLE_VALUE) return false;
++    auto dispose = util::fail_guard([devices]() { SetupDiDestroyDeviceInfoList(devices); });
++    SP_DEVICE_INTERFACE_DATA device_interface {};
++    device_interface.cbSize = sizeof(device_interface);
++    if (!SetupDiOpenDeviceInterfaceW(devices, name.adapterDevicePath, 0, &device_interface) ||
++        (device_interface.Flags & (SPINT_ACTIVE | SPINT_REMOVED)) != SPINT_ACTIVE) return false;
++    SP_DEVINFO_DATA device {};
++    device.cbSize = sizeof(device);
++    DWORD required = 0;
++    // SetupAPI fills the device node even with no interface-detail buffer.
++    if (SetupDiGetDeviceInterfaceDetailW(devices, &device_interface, nullptr, 0, &required, &device) ||
++        GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
++    std::array<wchar_t, 200> instance {};
++    if (!SetupDiGetDeviceInstanceIdW(devices, &device, instance.data(), instance.size(), nullptr) ||
++        CompareStringOrdinal(expected_instance.c_str(), -1, instance.data(), -1, TRUE) != CSTR_EQUAL) return false;
++
++    std::array<wchar_t, 1024> ids {};
++    DWORD type = 0, bytes = 0;
++    if (!SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_HARDWAREID, &type,
++                                           reinterpret_cast<PBYTE>(ids.data()), sizeof(ids), &bytes) ||
++        type != REG_MULTI_SZ || bytes < 2 * sizeof(wchar_t) || bytes > sizeof(ids) || bytes % sizeof(wchar_t)) return false;
++    const auto end = ids.begin() + bytes / sizeof(wchar_t);
++    if (*(end - 1) || *(end - 2)) return false;
++    for (auto id = ids.begin(); id != end && *id;) {
++      const auto terminator = std::find(id, end, L'\0');
++      if (CompareStringOrdinal(&*id, static_cast<int>(terminator - id), L"MttVDD", -1, TRUE) == CSTR_EQUAL) return true;
++      id = terminator + 1;
++    }
++    return false;
++  }
++
++  std::optional<jrc::canvas_tile_t> resolve_display_target(std::string_view hex, size_t approved_count = 0,
++                                                          const std::wstring &vdd_instance = {}) {
++    const auto path = decode_display_identity(hex, 512);
++    if (!path || !path->starts_with(R"(\\?\DISPLAY#)")) {
+       return std::nullopt;
+     }
+-    const auto requested = utf_utils::from_utf8(path);
++    const auto requested = utf_utils::from_utf8(*path);
+     UINT32 path_count = 0, mode_count = 0;
+     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS ||
+         path_count == 0 || path_count > 128 || mode_count == 0 || mode_count > 256) {
+@@ -125,9 +169,13 @@
+       const auto &source = record.sourceInfo;
+       if (result || !target.targetAvailable || target.rotation != DISPLAYCONFIG_ROTATION_IDENTITY ||
+           (target.statusFlags & 0x3d) != DISPLAYCONFIG_TARGET_IN_USE ||
+-          !is_physical_connector(target.outputTechnology) ||
+-          DisplayConfigGetDeviceInfo(&base.header) != ERROR_SUCCESS || !is_physical_connector(base.baseOutputTechnology) ||
+           source.modeInfoIdx >= mode_count) {
++        return std::nullopt;
++      }
++      if (vdd_instance.empty()) {
++        if (!is_physical_connector(target.outputTechnology) || DisplayConfigGetDeviceInfo(&base.header) != ERROR_SUCCESS ||
++            !is_physical_connector(base.baseOutputTechnology)) return std::nullopt;
++      } else if (!vdd_adapter_matches(target.adapterId, vdd_instance)) {
+         return std::nullopt;
+       }
+       // A mirrored GDI source cannot establish a one-to-one display identity.
+@@ -162,6 +210,35 @@
+     return resolve_display_target(std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size()));
+   }
+ 
++  bool virtual_lease_live(const std::wstring &name) {
++    const auto handle = OpenEventW(SYNCHRONIZE, FALSE, name.c_str());
++    if (!handle) return false;
++    auto release = util::fail_guard([handle]() { CloseHandle(handle); });
++    return WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
++  }
++
++  std::optional<jrc::canvas_layout_t> resolve_virtual_layout(std::string_view tokens) {
++    const auto first = tokens.find('|');
++    if (first != 32) return std::nullopt;
++    const auto nonce = tokens.substr(0, first);
++    if (nonce.find_first_not_of("0123456789abcdef") != std::string_view::npos) return std::nullopt;
++    tokens.remove_prefix(first + 1);
++    const auto second = tokens.find('|');
++    if (second == std::string_view::npos) return std::nullopt;
++    const auto encoded_instance = tokens.substr(0, second);
++    const auto instance = decode_display_identity(encoded_instance, 99);
++    if (!instance || !instance->starts_with("SWD\\JAVAREMOTE\\") ||
++        std::any_of(instance->begin(), instance->end(), [](unsigned char c) { return c < 33 || c > 126; })) return std::nullopt;
++    auto event_name = utf_utils::from_utf8("Local\\JavaRemote.VDD." + std::string(nonce) + "." + std::string(encoded_instance));
++    if (!virtual_lease_live(event_name)) return std::nullopt;
++    auto tile = resolve_display_target(tokens.substr(second + 1), 0, utf_utils::from_utf8(*instance));
++    if (!tile || !virtual_lease_live(event_name)) return std::nullopt;
++    const auto width = tile->bounds.right - tile->bounds.left;
++    const auto height = tile->bounds.bottom - tile->bounds.top;
++    if (width > 8192 || height > 8192 || int64_t(width) * height > 16'777'216) return std::nullopt;
++    return jrc::canvas_layout_t {{*tile}, tile->bounds, std::move(event_name)};
++  }
++
+   bool matches_bound_display(const jrc::canvas_tile_t &binding, const DXGI_OUTPUT_DESC &desc, LUID adapter) {
+     return desc.AttachedToDesktop && binding.name == desc.DeviceName && same_adapter(binding.adapter, adapter) &&
+            EqualRect(&binding.bounds, &desc.DesktopCoordinates);
+@@ -170,6 +247,9 @@
+ 
+ namespace jrc {
+   std::optional<canvas_layout_t> resolve_canvas_layout() {
++    if (has_virtual_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++      return resolve_virtual_layout(std::string_view(config::video.output_name).substr(virtual_target_prefix.size()));
++    }
+     auto tokens = std::string_view(config::video.output_name).substr(canvas_target_prefix.size());
+     const auto count = 1 + std::count(tokens.begin(), tokens.end(), '|');
+     if (count < 2 || count > 8) return std::nullopt;
+@@ -203,7 +283,7 @@
+   }
+ 
+   bool same_canvas_layout(const canvas_layout_t &first, const canvas_layout_t &second) {
+-    return first.tiles.size() == second.tiles.size() && EqualRect(&first.bounds, &second.bounds) &&
++    return first.virtual_lease == second.virtual_lease && first.tiles.size() == second.tiles.size() && EqualRect(&first.bounds, &second.bounds) &&
+            std::equal(first.tiles.begin(), first.tiles.end(), second.tiles.begin(), [](const auto &a, const auto &b) {
+              return a.name == b.name && same_adapter(a.adapter, b.adapter) && EqualRect(&a.bounds, &b.bounds);
+            });
+@@ -216,7 +296,8 @@
+     std::chrono::steady_clock::time_point view_deadline {};
+ 
+     bool live_view(std::string_view view) {
+-      return !view.empty() && view == active_view && std::chrono::steady_clock::now() < view_deadline;
++      return !view.empty() && view == active_view && std::chrono::steady_clock::now() < view_deadline &&
++             (active_layout.virtual_lease.empty() || virtual_lease_live(active_layout.virtual_lease));
+     }
+ 
+     bool on_canvas_tile(const POINT &point) {
+@@ -473,8 +554,9 @@
+     sleep_overshoot_logger.reset();
+ 
+     const bool bound = has_bound_display();
+-    const bool canvas = jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
+-    jrc::physical_capture_lease privacy_capture {(bound || canvas) && !is_hdr()};
++    const bool physical_canvas = jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name);
++    const bool canvas = jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name);
++    jrc::physical_capture_lease privacy_capture {(bound || physical_canvas) && !is_hdr()};
+     bool announced_bound_frame = false;
+     auto next_identity_check = std::chrono::steady_clock::time_point::min();
+     const auto binding_still_matches = [&]() {
+@@ -1293,7 +1375,7 @@
+    * @param hwdevice_type enables possible use of hardware encoder
+    */
+   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+-    if (jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++    if (jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       return hwdevice_type == mem_type_e::dxgi ? dxgi::create_display_canvas(config) : nullptr;
+     }
+     if (config::video.capture == "ddx" || config::video.capture.empty()) {
+@@ -1333,7 +1415,7 @@
+   }
+ 
+   std::vector<std::string> display_names(mem_type_e) {
+-    if (has_bound_display() || jrc::has_canvas_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++    if (has_bound_display() || jrc::uses_canvas_view(config::sunshine.jrc_managed_mode, config::video.output_name)) {
+       // Keep the slot stable across refreshes. init() resolves and proves the target again.
+       return {config::video.output_name};
+     }
+diff --git a/src/platform/windows/display_vram.cpp b/src/platform/windows/display_vram.cpp
+--- a/src/platform/windows/display_vram.cpp
++++ b/src/platform/windows/display_vram.cpp
+@@ -26,6 +26,7 @@
+ #include "jrc_canvas.h"
+ #include "misc.h"
+ #include "src/config.h"
++#include "src/jrc_display_target.hpp"
+ #include "src/logging.h"
+ #include "src/nvenc/nvenc_config.h"
+ #include "src/nvenc/nvenc_dynamic_factory.h"
+@@ -1935,7 +1936,9 @@
+         }
+         auto candidate = jrc::resolve_canvas_layout();
+         if (!candidate) {
+-          BOOST_LOG(warning) << "JavaRemote canvas needs the approved extended physical displays on one capture adapter";
++          BOOST_LOG(warning) << (jrc::has_virtual_target(config::sunshine.jrc_managed_mode, config::video.output_name)
++                                 ? "JavaRemote virtual display target is unavailable"
++                                 : "JavaRemote canvas needs the approved extended physical displays on one capture adapter");
+           return -1;
+         }
+         layout = std::move(*candidate);
+@@ -1943,9 +1946,12 @@
+         if (display_ddup_vram_t::init(config, utf_utils::to_utf8(first.name))) return -1;
+ 
+         DXGI_ADAPTER_DESC1 device_identity {};
++        DXGI_OUTPUT_DESC output_identity {};
+         if (FAILED(adapter->GetDesc1(&device_identity)) ||
+             device_identity.AdapterLuid.HighPart != first.adapter.HighPart ||
+-            device_identity.AdapterLuid.LowPart != first.adapter.LowPart) {
++            device_identity.AdapterLuid.LowPart != first.adapter.LowPart ||
++            FAILED(output->GetDesc(&output_identity)) || !output_identity.AttachedToDesktop ||
++            first.name != output_identity.DeviceName || !EqualRect(&first.bounds, &output_identity.DesktopCoordinates)) {
+           return -1;
+         }
+         const auto verified = jrc::resolve_canvas_layout();
+@@ -2030,9 +2036,13 @@
+             if (!presented) {
+               jrc::publish_canvas_view(output_name, layout);
+               presented = true;
+-              BOOST_LOG(info) << "JavaRemote combined desktop produced live pixels " << width << 'x' << height
+-                              << " at " << layout.bounds.left << ',' << layout.bounds.top
+-                              << " from " << sources.size() << " physical displays";
++              if (jrc::has_virtual_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++                BOOST_LOG(info) << "JavaRemote virtual desktop produced live pixels " << width << 'x' << height;
++              } else {
++                BOOST_LOG(info) << "JavaRemote combined desktop produced live pixels " << width << 'x' << height
++                                << " at " << layout.bounds.left << ',' << layout.bounds.top
++                                << " from " << sources.size() << " physical displays";
++              }
+             }
+             return capture_e::ok;
+           }
+diff --git a/src/platform/windows/jrc_canvas.h b/src/platform/windows/jrc_canvas.h
+--- a/src/platform/windows/jrc_canvas.h
++++ b/src/platform/windows/jrc_canvas.h
+@@ -16,6 +16,7 @@
+   struct canvas_layout_t {
+     std::vector<canvas_tile_t> tiles;
+     RECT bounds;
++    std::wstring virtual_lease;
+   };
+ 
+   std::optional<canvas_layout_t> resolve_canvas_layout();

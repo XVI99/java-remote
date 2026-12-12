@@ -1,0 +1,28 @@
+{
+  "status": "static-source-validation-passed",
+  "sourceCommit": "3ced505895a5ed9304e46915d419c51670dc403a",
+  "patchSha256": "c555bfb4e2bc5379dcfbcde45890777dba7127e70556135ce7fe1abba8e048b9",
+  "changedSourceFiles": 26,
+  "checks": [
+    "pristine pinned mirror; replay and reverse of 0001\u20130015; deterministic 0001 reproduction",
+    "early capabilities source dispatch and bounded JSON (no executable run)",
+    "strict bind/path/auth preflight before configured writes; forced policy after flags",
+    "NVIDIA startup/stream/exit/central gates; display recovery/driver auto-selection/discovery/global tuning skipped",
+    "separate admin loopback+URLs; no auth/pairing bypass; command-free Desktop gate; capture probe retained",
+    "managed-only authenticated literal-loopback parameter-free POST shutdown; CSRF policy; signal queued only after successful async response write",
+    "documented capabilities match the complete patch chain",
+    "effective managed mode checked before configuration writes",
+    "virtual display path, live Windows event and exact PnP identity",
+    "canvas retirement, capture timeout and repeat are scoped to the current view",
+    "paired encrypted heartbeat bounds the lifetime of active canvas input",
+    "canvas point nominations use encrypted paired control, pinned capture geometry and local target validation",
+    "fixed 60 FPS physical displays pace the latest capture with lease checks and native timestamps",
+    "negotiated display-switch notice is separate from ordinary shutdown"
+  ],
+  "notPerformed": [
+    "Sunshine compilation",
+    "Sunshine executable or --version/capabilities invocation",
+    "capture/GPU/desktop/listener/stream tests",
+    "service, driver, installer, firewall or global-setting actions"
+  ]
+}

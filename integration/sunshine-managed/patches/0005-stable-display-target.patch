@@ -1,0 +1,307 @@
+diff --git a/src/input.cpp b/src/input.cpp
+index 860ad573..53f2974e 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -32,6 +32,7 @@ extern "C" {
+ #include "config.h"
+ #include "globals.h"
+ #include "input.h"
++#include "jrc_display_target.hpp"
+ #include "logging.h"
+ #include "platform/common.h"
+ #include "platform/virtualhid_input.h"
+@@ -462,7 +463,9 @@ namespace input {
+     BOOST_LOG(debug) << "Apply Shortcut: 0x"sv << util::hex((std::uint8_t) keyCode).to_string_view();
+ 
+     if (keyCode >= VK_F1 && keyCode <= VK_F13) {
+-      mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
++      if (!jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name)) {
++        mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
++      }
+       return 1;
+     }
+ 
+diff --git a/src/jrc_display_target.hpp b/src/jrc_display_target.hpp
+new file mode 100644
+index 00000000..594257b8
+--- /dev/null
++++ b/src/jrc_display_target.hpp
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include <string_view>
++
++namespace jrc {
++  inline constexpr std::string_view display_target_prefix = "jrc-target:";
++
++  inline bool has_display_target(bool managed, std::string_view output) {
++    return managed && output.starts_with(display_target_prefix);
++  }
++}
+diff --git a/src/main.cpp b/src/main.cpp
+index d35739cc..befb85cf 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,7 @@ int main(int argc, char *argv[]) {
+       if (argc != 2) {
+         return 2;
+       }
+-      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
++      std::cout << R"({"integrationProtocol":1,"managedMode":true,"isolatedRuntimeRequired":true,"skipsNvidiaPreferences":true,"disablesMdns":true,"separateAdminLoopback":true,"managedShutdownApi":true,"refusesUnmanagedLaunch":true,"stableDisplayTarget":true,"videoOnly":true,"startupProbeMayInitializeCapture":true,"sourceCommit":"3ced505895a5ed9304e46915d419c51670dc403a"})" << '\n';
+       return 0;
+     }
+   }
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+index f97b6933..76df879e 100644
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -5,6 +5,7 @@
+ // standard includes
+ #include <array>
+ #include <cmath>
++#include <optional>
+ #include <thread>
+ #include <utility>
+ 
+@@ -47,6 +48,7 @@ using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  /
+ #include "misc.h"
+ #include "src/config.h"
+ #include "src/display_device.h"
++#include "src/jrc_display_target.hpp"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "src/video.h"
+@@ -55,6 +57,113 @@ namespace platf {
+   using namespace std::literals;
+ }
+ 
++namespace {
++  bool has_bound_display() {
++    return jrc::has_display_target(config::sunshine.jrc_managed_mode, config::video.output_name);
++  }
++
++  struct bound_display_t {
++    LUID adapter;
++    std::wstring name;
++    RECT bounds;
++  };
++
++  bool same_adapter(LUID a, LUID b) {
++    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
++  }
++
++  bool is_physical_connector(UINT32 connector) {
++    return (connector <= 14 && connector != 7) || connector == 18 || connector == 0x80000000;
++  }
++
++  std::optional<bound_display_t> resolve_bound_display() {
++    const auto hex = std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size());
++    if (hex.empty() || hex.size() > 1024 || hex.size() % 2 != 0) {
++      return std::nullopt;
++    }
++    const auto nibble = [](char c) {
++      if (c >= '0' && c <= '9') return c - '0';
++      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++      return -1;
++    };
++    std::string path;
++    for (size_t i = 0; i < hex.size(); i += 2) {
++      const auto hi = nibble(hex[i]);
++      const auto lo = nibble(hex[i + 1]);
++      if (hi < 0 || lo < 0 || (hi == 0 && lo == 0)) {
++        return std::nullopt;
++      }
++      path += static_cast<char>(16 * hi + lo);
++    }
++    if (!path.starts_with(R"(\\?\DISPLAY#)")) {
++      return std::nullopt;
++    }
++    const auto requested = utf_utils::from_utf8(path);
++    UINT32 path_count = 0, mode_count = 0;
++    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS ||
++        path_count == 0 || path_count > 128 || mode_count == 0 || mode_count > 256) {
++      return std::nullopt;
++    }
++    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
++    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
++    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr) != ERROR_SUCCESS ||
++        path_count > paths.size() || mode_count > modes.size()) {
++      return std::nullopt;
++    }
++    paths.resize(path_count);
++    std::optional<bound_display_t> result;
++    for (const auto &record : paths) {
++      const auto &target = record.targetInfo;
++      DISPLAYCONFIG_TARGET_DEVICE_NAME identity {};
++      identity.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(identity), target.adapterId, target.id};
++      if (DisplayConfigGetDeviceInfo(&identity.header) != ERROR_SUCCESS ||
++          CompareStringOrdinal(identity.monitorDevicePath, -1, requested.c_str(), -1, TRUE) != CSTR_EQUAL) {
++        continue;
++      }
++      DISPLAYCONFIG_TARGET_BASE_TYPE base {};
++      base.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_BASE_TYPE, sizeof(base), target.adapterId, target.id};
++      const auto &source = record.sourceInfo;
++      if (result || !target.targetAvailable || target.rotation != DISPLAYCONFIG_ROTATION_IDENTITY ||
++          (target.statusFlags & 0x3d) != DISPLAYCONFIG_TARGET_IN_USE ||
++          !is_physical_connector(target.outputTechnology) ||
++          DisplayConfigGetDeviceInfo(&base.header) != ERROR_SUCCESS || !is_physical_connector(base.baseOutputTechnology) ||
++          source.modeInfoIdx >= mode_count) {
++        return std::nullopt;
++      }
++      // A mirrored GDI source cannot establish a one-to-one display identity.
++      for (const auto &other : paths) {
++        if (&other != &record && same_adapter(source.adapterId, other.sourceInfo.adapterId) && source.id == other.sourceInfo.id) {
++          return std::nullopt;
++        }
++      }
++      const auto &mode = modes[source.modeInfoIdx];
++      if (mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || mode.id != source.id || !same_adapter(mode.adapterId, source.adapterId)) {
++        return std::nullopt;
++      }
++      DISPLAYCONFIG_SOURCE_DEVICE_NAME name {};
++      name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name), source.adapterId, source.id};
++      if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || !name.viewGdiDeviceName[0]) {
++        return std::nullopt;
++      }
++      const auto &geometry = mode.sourceMode;
++      if (!geometry.width || !geometry.height || geometry.width > 32768 || geometry.height > 32768 ||
++          geometry.position.x < -131072 || geometry.position.x > 131072 ||
++          geometry.position.y < -131072 || geometry.position.y > 131072) {
++        return std::nullopt;
++      }
++      RECT bounds {geometry.position.x, geometry.position.y, geometry.position.x + static_cast<LONG>(geometry.width),
++                   geometry.position.y + static_cast<LONG>(geometry.height)};
++      result = bound_display_t {source.adapterId, name.viewGdiDeviceName, bounds};
++    }
++    return result;
++  }
++
++  bool matches_bound_display(const bound_display_t &binding, const DXGI_OUTPUT_DESC &desc, LUID adapter) {
++    return desc.AttachedToDesktop && binding.name == desc.DeviceName && same_adapter(binding.adapter, adapter) &&
++           EqualRect(&binding.bounds, &desc.DesktopCoordinates);
++  }
++}
++
+ namespace platf::dxgi {
+   namespace bp = boost::process::v1;
+ 
+@@ -262,12 +371,34 @@ namespace platf::dxgi {
+ 
+     sleep_overshoot_logger.reset();
+ 
++    const bool bound = has_bound_display();
++    bool announced_bound_frame = false;
++    auto next_identity_check = std::chrono::steady_clock::time_point::min();
++    const auto binding_still_matches = [&]() {
++      const auto now = std::chrono::steady_clock::now();
++      if (!bound || now < next_identity_check) return true;
++      next_identity_check = now + 250ms;
++      const auto binding = resolve_bound_display();
++      DXGI_OUTPUT_DESC details {};
++      DXGI_ADAPTER_DESC1 adapter_details {};
++      return binding && SUCCEEDED(output->GetDesc(&details)) && SUCCEEDED(adapter->GetDesc1(&adapter_details)) &&
++             matches_bound_display(*binding, details, adapter_details.AdapterLuid) &&
++             binding->bounds.left == offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN) &&
++             binding->bounds.top == offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN) &&
++             binding->bounds.right - binding->bounds.left == width && binding->bounds.bottom - binding->bounds.top == height &&
++             env_width == GetSystemMetrics(SM_CXVIRTUALSCREEN) && env_height == GetSystemMetrics(SM_CYVIRTUALSCREEN);
++    };
++
+     while (true) {
+       // This will return false if the HDR state changes or for any number of other
+       // display or GPU changes. We should reinit to examine the updated state of
+       // the display subsystem. It is recommended to call this once per frame.
+       if (!factory->IsCurrent()) {
+-        return platf::capture_e::reinit;
++        return bound ? capture_e::capture_error : capture_e::reinit;
++      }
++      if (!binding_still_matches()) {
++        BOOST_LOG(warning) << "JavaRemote display target changed while streaming";
++        return capture_e::capture_error;
+       }
+ 
+       platf::capture_e status = capture_e::ok;
+@@ -338,6 +469,9 @@ namespace platf::dxgi {
+         }
+       }
+ 
++      if (bound && status == capture_e::reinit) {
++        return capture_e::capture_error;
++      }
+       switch (status) {
+         case platf::capture_e::reinit:
+         case platf::capture_e::capture_error:
+@@ -349,6 +483,17 @@ namespace platf::dxgi {
+           }
+           break;
+         case platf::capture_e::ok:
++          if (bound && !binding_still_matches()) {
++            release_snapshot();
++            return capture_e::capture_error;
++          }
++          if (bound && img_out && !announced_bound_frame) {
++            announced_bound_frame = true;
++            BOOST_LOG(info) << "JavaRemote display target produced live pixels "
++                            << width << 'x' << height << " at "
++                            << offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN) << ','
++                            << offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN);
++          }
+           if (!push_captured_image_cb(std::move(img_out), true)) {
+             return capture_e::ok;
+           }
+@@ -499,7 +644,13 @@ namespace platf::dxgi {
+     }
+ 
+     auto adapter_name = utf_utils::from_utf8(config::video.adapter_name);
+-    auto output_name = utf_utils::from_utf8(display_name);
++    const bool bound = has_bound_display();
++    const auto binding = bound ? resolve_bound_display() : std::nullopt;
++    if (bound && !binding) {
++      BOOST_LOG(warning) << "JavaRemote display target is unavailable";
++      return -1;
++    }
++    auto output_name = bound ? binding->name : utf_utils::from_utf8(display_name);
+ 
+     adapter_t::pointer adapter_p;
+     for (int tries = 0; tries < 2; ++tries) {
+@@ -518,11 +669,16 @@ namespace platf::dxgi {
+           dxgi::output_t output_tmp {output_p};
+ 
+           DXGI_OUTPUT_DESC desc;
+-          output_tmp->GetDesc(&desc);
++          if (FAILED(output_tmp->GetDesc(&desc))) {
++            continue;
++          }
+ 
+           if (!output_name.empty() && desc.DeviceName != output_name) {
+             continue;
+           }
++          if (binding && !matches_bound_display(*binding, desc, adapter_desc.AdapterLuid)) {
++            continue;
++          }
+ 
+           if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
+             output = std::move(output_tmp);
+@@ -572,6 +728,11 @@ namespace platf::dxgi {
+       return -1;
+     }
+ 
++    if (bound) {
++      BOOST_LOG(info) << "JavaRemote display target bound to " << utf_utils::to_utf8(output_name)
++                      << " (" << width << "x" << height << ')';
++    }
++
+     std::array<D3D_FEATURE_LEVEL, 7> featureLevels {
+       D3D_FEATURE_LEVEL_11_1,
+       D3D_FEATURE_LEVEL_11_0,
+@@ -1064,6 +1225,10 @@ namespace platf {
+   }
+ 
+   std::vector<std::string> display_names(mem_type_e) {
++    if (has_bound_display()) {
++      // Keep the slot stable across refreshes. init() resolves and proves the target again.
++      return {config::video.output_name};
++    }
+     std::vector<std::string> display_names;
+ 
+     HRESULT status;

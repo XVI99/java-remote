@@ -1,0 +1,294 @@
+--- /dev/null
++++ b/src/jrc_desktop_services.hpp
+@@ -0,0 +1,133 @@
++#pragma once
++
++#include <algorithm>
++#include <charconv>
++#include <cstdint>
++#include <limits>
++#include <string>
++#include <string_view>
++#include <vector>
++#include <cctype>
++#include <nlohmann/json.hpp>
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#ifndef JRC_DESKTOP_TEXT_ONLY
++#include "config.h"
++#include "jrc_display_target.hpp"
++#include "platform/windows/jrc_canvas.h"
++#endif
++#endif
++
++namespace jrc::desktop_services {
++  using json = nlohmann::json;
++
++  inline bool number(std::string_view text, std::uint64_t &value) {
++    const auto result = std::from_chars(text.data(),text.data() + text.size(),value);
++    return !text.empty() && result.ec == std::errc{} && result.ptr == text.data() + text.size();
++  }
++
++  inline std::string hex(const unsigned char *bytes, std::size_t length) {
++    constexpr char digits[] = "0123456789abcdef";
++    std::string result(length * 2,'0');
++    for (std::size_t i = 0; i < length; ++i) {
++      result[2 * i] = digits[bytes[i] >> 4];
++      result[2 * i + 1] = digits[bytes[i] & 15];
++    }
++    return result;
++  }
++
++  // Bounded transport chunks, with no application character-count ceiling.
++  inline json text_range(const unsigned char *text, std::size_t bytes, std::uint64_t revision,
++                         std::uint64_t expected, std::uint64_t offset) {
++    if ((expected && revision != expected) || offset > bytes || offset % 2) {
++      return {{"ok",false},{"reason","changed"}};
++    }
++    const auto count = std::min<std::size_t>(32768,bytes - static_cast<std::size_t>(offset));
++    return {{"ok",true},{"revision",std::to_string(revision)},{"bytes",std::to_string(bytes)},
++            {"offset",std::to_string(offset)},{"encoding","utf-16le"},
++            {"data",hex(text + offset,count)}};
++  }
++
++#ifdef _WIN32
++  inline std::string utf8(std::wstring_view text) {
++    if (text.empty()) return {};
++    const int length = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),int(text.size()),nullptr,0,nullptr,nullptr);
++    if (length <= 0) return {};
++    std::string result(length,'\0');
++    WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),int(text.size()),result.data(),length,nullptr,nullptr);
++    return result;
++  }
++
++#ifndef JRC_DESKTOP_TEXT_ONLY
++  inline json displays() {
++    json result = json::array();
++    std::vector<jrc::canvas_tile_t> tiles;
++    if (jrc::uses_canvas_view(config::sunshine.jrc_managed_mode,config::video.output_name)) {
++      const auto layout=jrc::resolve_canvas_layout();if(!layout)return result;tiles=layout->tiles;
++    }
++    UINT32 path_count=0,mode_count=0;
++    if(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&path_count,&mode_count)!=ERROR_SUCCESS||path_count>128||mode_count>256)return result;
++    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
++    if(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&path_count,paths.data(),&mode_count,modes.data(),nullptr)!=ERROR_SUCCESS||path_count>paths.size()||mode_count>modes.size())return result;
++    for(UINT32 i=0;i<path_count;++i){
++      const auto& path=paths[i];DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
++      source.header={DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,sizeof(source),path.sourceInfo.adapterId,path.sourceInfo.id};
++      DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
++      target.header={DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,sizeof(target),path.targetInfo.adapterId,path.targetInfo.id};
++      if(DisplayConfigGetDeviceInfo(&source.header)!=ERROR_SUCCESS||DisplayConfigGetDeviceInfo(&target.header)!=ERROR_SUCCESS)continue;
++      RECT rect{};bool selected=false;
++      for(const auto& tile:tiles)if(tile.name==source.viewGdiDeviceName){rect=tile.bounds;selected=true;break;}
++      if(tiles.empty()&&jrc::has_display_target(config::sunshine.jrc_managed_mode,config::video.output_name)){
++        const auto pathText=utf8(target.monitorDevicePath);
++        const auto identity=hex(reinterpret_cast<const unsigned char*>(pathText.data()),pathText.size());
++        // Profile identities are UTF-8 hex, matching the exact active CCD target.
++        auto expected=std::string_view(config::video.output_name).substr(jrc::display_target_prefix.size());
++        std::string lower(expected);std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});
++        if(identity==lower&&path.sourceInfo.modeInfoIdx<mode_count){
++          const auto& mode=modes[path.sourceInfo.modeInfoIdx];
++          if(mode.infoType==DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE){const auto& s=mode.sourceMode;rect={s.position.x,s.position.y,s.position.x+LONG(s.width),s.position.y+LONG(s.height)};selected=true;}
++        }
++      }
++      if(!selected)continue;
++      const std::wstring name=target.monitorFriendlyDeviceName[0]?target.monitorFriendlyDeviceName:source.viewGdiDeviceName;
++      result.push_back({{"id",utf8(source.viewGdiDeviceName)},{"name",utf8(name)},
++                        {"x",rect.left},{"y",rect.top},{"width",rect.right-rect.left},{"height",rect.bottom-rect.top}});
++    }
++    return result;
++  }
++#endif
++
++  inline json clipboard(std::uint64_t expected, std::uint64_t offset) {
++    static_assert(sizeof(wchar_t) == 2);
++    if (!OpenClipboard(nullptr)) return {{"ok",false},{"reason","busy"}};
++    struct Close { ~Close() { CloseClipboard(); } } close;
++    const auto revision = GetClipboardSequenceNumber();
++    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
++      return {{"ok",true},{"revision",std::to_string(revision)},{"bytes","0"},{"data",""},{"encoding","utf-16le"},{"offset","0"},{"hasText",false}};
++    }
++    const auto handle = GetClipboardData(CF_UNICODETEXT);
++    if (!handle) return {{"ok",false},{"reason","unavailable"}};
++    const auto capacity = GlobalSize(handle);
++    const auto *text = static_cast<const wchar_t*>(GlobalLock(handle));
++    if (!text) return {{"ok",false},{"reason","unavailable"}};
++    struct Unlock { HGLOBAL handle; ~Unlock() { GlobalUnlock(handle); } } unlock{handle};
++    static DWORD previous = 0;
++    static std::size_t length = 0;
++    if (previous != revision || length >= capacity / sizeof(wchar_t)) {
++      length = 0;
++      const auto limit = capacity / sizeof(wchar_t);
++      while (length < limit && text[length]) ++length;
++      previous = revision;
++    }
++    auto result = text_range(reinterpret_cast<const unsigned char*>(text),length * sizeof(wchar_t),revision,expected,offset);
++    if (result.value("ok",false)) result["hasText"] = true;
++    return result;
++  }
++#else
++  inline json displays() { return json::array(); }
++  inline json clipboard(std::uint64_t,std::uint64_t) { return {{"ok",false},{"reason","unsupported"}}; }
++#endif
++}
+--- /dev/null
++++ b/src/jrc_privacy_report.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++#include "jrc_privacy_intent.hpp"
++#include <chrono>
++#include <string>
++
++namespace jrc {
++  // A request is not proof that Windows has actually installed its privacy curtains.
++  class privacy_report {
++    using clock=std::chrono::steady_clock;
++  public:
++    static bool valid(std::string_view phase){return phase=="off"||phase=="starting"||phase=="on"||phase=="stopping"||phase=="failed";}
++    static bool apply(privacy_scope scope,uint64_t grant,uint64_t request,std::string phase){
++      const auto intent=privacy_intents::observe(scope);
++      if(!valid(phase)||!grant||intent.grant!=grant||intent.request!=request)return false;
++      std::lock_guard lock{mutex};currentScope=scope;currentGrant=grant;currentRequest=request;currentPhase=std::move(phase);updated=clock::now();return true;
++    }
++    static std::string observe(privacy_scope scope){
++      const auto intent=privacy_intents::observe(scope);
++      std::lock_guard lock{mutex};
++      if(!scope||!intent.grant||currentScope!=scope||currentGrant!=intent.grant||currentRequest!=intent.request||clock::now()-updated>std::chrono::seconds(3))return "unknown";
++      return currentPhase;
++    }
++  private:
++    inline static std::mutex mutex;
++    inline static privacy_scope currentScope{};
++    inline static uint64_t currentGrant=0,currentRequest=0;
++    inline static std::string currentPhase="unknown";
++    inline static clock::time_point updated{};
++  };
++}
+--- a/src/nvhttp.h
++++ b/src/nvhttp.h
+@@ -172,6 +172,7 @@
+     std::string id;  ///< Unguessable approval identifier.
+     std::string name;  ///< Untrusted device name reported by the pairing client.
+     std::string address;  ///< Network address from which the request originated.
++    std::string certificate;  ///< SHA-256 of the exact client PEM for authenticated account pairing.
+   };
+ 
+   /**
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -27,6 +27,9 @@
+ // local includes
+ #include "config.h"
+ #include "jrc_display_target.hpp"
++#include "jrc_desktop_services.hpp"
++#include "jrc_privacy_report.hpp"
++#include "jrc_capture_lease.hpp"
+ #include "display_device.h"
+ #include "file_handler.h"
+ #include "globals.h"
+@@ -695,6 +698,7 @@
+         .id = sess->async_insert_pin.id,
+         .name = sess->async_insert_pin.device_name,
+         .address = sess->async_insert_pin.address,
++        .certificate = util::hex_vec(crypto::hash(sess->client.cert), true),
+       });
+     }
+     return result;
+@@ -1777,6 +1781,40 @@
+     https_server.resource["^/pair$"]["GET"] = [](auto resp, auto req) {
+       pair<SunshineHTTPS>(resp, req);
+     };
++    if (config::sunshine.jrc_managed_mode) {
++      // These routes exist ONLY on the certificate-verified paired HTTPS server.
++      https_server.resource["^/jrc/desktop$"]["GET"] = [](resp_https_t response, req_https_t) {
++        SimpleWeb::CaseInsensitiveMultimap headers;
++        headers.emplace("Content-Type","application/json");
++        headers.emplace("Cache-Control","no-store");
++        const auto epoch=jrc::physical_capture_lease::live_epoch();
++        const auto session=epoch?rtsp_stream::single_live_video_id():0;
++        const jrc::privacy_scope scope=session&&epoch==jrc::physical_capture_lease::live_epoch()?jrc::privacy_scope{session,epoch}:jrc::privacy_scope{};
++        const auto intent=jrc::privacy_intents::observe(scope);
++        nlohmann::json data = {{"protocol",1},{"displays",jrc::desktop_services::displays()},{"clipboardText",true},
++                              {"privacy",{{"authorized",bool(intent.grant)},{"phase",jrc::privacy_report::observe(scope)}}}};
++        response->write(data.dump(),headers);
++      };
++      https_server.resource["^/jrc/clipboard$"]["GET"] = [](resp_https_t response, req_https_t request) {
++        if (rtsp_stream::session_count() == 0) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
++        const auto arguments = request->parse_query_string();
++        std::uint64_t revision = 0, offset = 0;
++        const auto rev = arguments.find("revision"), pos = arguments.find("offset");
++        if (rev == arguments.end() || pos == arguments.end() ||
++            !jrc::desktop_services::number(rev->second,revision) || !jrc::desktop_services::number(pos->second,offset)) {
++          response->write(SimpleWeb::StatusCode::client_error_bad_request);
++          return;
++        }
++        SimpleWeb::CaseInsensitiveMultimap headers;
++        headers.emplace("Content-Type","application/json");
++        headers.emplace("Cache-Control","no-store");
++        // Deliberately never call the request logger for clipboard data or metadata.
++        response->write(jrc::desktop_services::clipboard(revision,offset).dump(),headers);
++      };
++    }
+     https_server.resource["^/applist$"]["GET"] = applist;
+     https_server.resource["^/appasset$"]["GET"] = appasset;
+     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -52,6 +52,7 @@
+ #include "jrc_capture_lease.hpp"
+ #include "jrc_canvas_pick.hpp"
+ #include "jrc_privacy_intent.hpp"
++#include "jrc_privacy_report.hpp"
+ #include "globals.h"
+ #include "httpcommon.h"
+ #include "input.h"
+@@ -1370,6 +1371,27 @@
+     send_response(response, state);
+   }
+ 
++  void jrcPrivacyReport(const resp_https_t &response, const req_https_t &request) {
++    if (!jrcAuthenticateLocal(response, request)) return;
++    const auto client_id=get_client_id(request);
++    const auto token=request->header.find("X-CSRF-Token");
++    if(token==request->header.end()||!validate_csrf_token(response,request,client_id)||
++       !validate_stored_csrf_token(response,request,client_id,token->second)||
++       !check_content_type(response,request,"application/json"))return;
++    const auto body=request->content.string();
++    if(body.size()>1024||!request->parse_query_string().empty()){bad_request(response,"Invalid privacy state");return;}
++    const auto data=nlohmann::json::parse(body,nullptr,false);
++    if(!data.is_object()||!data.contains("session")||!data["session"].is_number_unsigned()||
++       !data.contains("captureEpoch")||!data["captureEpoch"].is_number_unsigned()||
++       !data.contains("grant")||!data["grant"].is_number_unsigned()||!data.contains("request")||!data["request"].is_number_unsigned()||
++       !data.contains("phase")||!data["phase"].is_string()){bad_request(response,"Invalid privacy state");return;}
++    const auto session=data["session"].get<uint64_t>();
++    const jrc::privacy_scope scope{static_cast<uint32_t>(session),data["captureEpoch"].get<uint64_t>()};
++    const bool accepted=session<=UINT32_MAX&&scope==jrcLivePhysicalScope()&&
++      jrc::privacy_report::apply(scope,data["grant"].get<uint64_t>(),data["request"].get<uint64_t>(),data["phase"].get<std::string>());
++    send_response(response,nlohmann::json{{"status",accepted}});
++  }
++
+   void jrcPrivacyAuthorization(const resp_https_t &response, const req_https_t &request) {
+     if (!jrcAuthenticateLocal(response, request)) return;
+     const auto client_id = get_client_id(request);
+@@ -2034,6 +2056,7 @@
+         {"id", pairing.id},
+         {"name", pairing.name},
+         {"address", pairing.address},
++        {"certificate", pairing.certificate},
+       });
+     }
+     send_response(response, output_tree);
+@@ -2715,6 +2738,7 @@
+       };
+       server.resource["^/api/jrc/physical-capture$"]["GET"] = jrcPhysicalCapture;
+       server.resource["^/api/jrc/privacy-authorization$"]["POST"] = jrcPrivacyAuthorization;
++    server.resource["^/api/jrc/privacy-state$"]["POST"] = jrcPrivacyReport;
+     }
+     server.resource["^/api/clients/list$"]["GET"] = getClients;
+     server.resource["^/api/clients/unpair$"]["POST"] = unpair;

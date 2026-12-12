@@ -1,0 +1,20 @@
+{
+  "integrationProtocol": 1,
+  "managedMode": true,
+  "isolatedRuntimeRequired": true,
+  "skipsNvidiaPreferences": true,
+  "disablesMdns": true,
+  "separateAdminLoopback": true,
+  "managedShutdownApi": true,
+  "refusesUnmanagedLaunch": true,
+  "stableDisplayTarget": true,
+  "directDisplayCanvas": true,
+  "physicalCaptureLease": true,
+  "managedPrivacyRequests": true,
+  "virtualDisplayPrivacy": true,
+  "canvasPointSelection": true,
+  "displaySwitchReconnect": true,
+  "videoOnly": true,
+  "startupProbeMayInitializeCapture": true,
+  "sourceCommit": "3ced505895a5ed9304e46915d419c51670dc403a"
+}

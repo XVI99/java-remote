@@ -1,0 +1,2 @@
+*.sh text eol=lf
+/integration/sunshine-managed/patches/*.patch -text whitespace=-blank-at-eol

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "mode": "static-source-only",
+  "networkRequested": false,
+  "upstreamExecuted": false,
+  "runtimeCompatibilityTested": false,
+  "results": [
+    {
+      "source": "Sunshine",
+      "status": "PASS",
+      "commit": "3ced505895a5ed9304e46915d419c51670dc403a",
+      "evidenceFiles": 25,
+      "uninitializedGitlinks": 3
+    },
+    {
+      "source": "MoonlightQt",
+      "status": "PASS",
+      "commit": "cd84021db2e90466214fe25859ccdaca91dafc58",
+      "evidenceFiles": 4,
+      "uninitializedGitlinks": 3
+    },
+    {
+      "source": "MoonlightiOS",
+      "status": "PASS",
+      "commit": "02dc9780496eeeac6d01c8bbdccb8b6fe71ef28a",
+      "evidenceFiles": 5,
+      "uninitializedGitlinks": 2
+    },
+    {
+      "source": "CommonC",
+      "status": "PASS",
+      "commit": "81cdfa05e980a706c86f153889ac557eff8be814",
+      "evidenceFiles": 5,
+      "uninitializedGitlinks": 2
+    },
+    {
+      "source": "VDD",
+      "status": "PASS",
+      "commit": "dc71c439285e29959c10c7597387a713bebdb42d",
+      "evidenceFiles": 7,
+      "uninitializedGitlinks": 1
+    }
+  ],
+  "passed": true
+}

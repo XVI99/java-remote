@@ -1,0 +1,172 @@
+diff --git a/src/jrc_display_target.hpp b/src/jrc_display_target.hpp
+--- a/src/jrc_display_target.hpp
++++ b/src/jrc_display_target.hpp
+@@ -24,6 +24,10 @@
+   }
+ 
+ #ifdef _WIN32
++  inline bool uses_paced_physical_display(bool managed, std::string_view output, int framerate, int dynamic_range) {
++    return framerate == 60 && dynamic_range == 0 && has_display_target(managed, output);
++  }
++
+   bool canvas_view_live(std::string_view view);
+   bool move_canvas_cursor(std::string_view view, float x, float y, int &desktop_x, int &desktop_y);
+   bool canvas_cursor_matches(std::string_view view, int desktop_x, int desktop_y);
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -1856,13 +1856,19 @@
+ 
+           // RTP video timestamps use a 90 KHz clock and the frame_timestamp from when the frame was captured
+           // When a timestamp isn't available (duplicate frames), the timestamp from rate control is used instead.
+-          bool frame_is_dupe = false;
+-          if (!packet->frame_timestamp) {
+-            packet->frame_timestamp = ratecontrol_next_frame_start;
+-            frame_is_dupe = true;
++          const bool frame_is_dupe = !packet->frame_timestamp;
++          auto presentation_time = packet->frame_timestamp.value_or(ratecontrol_next_frame_start);
++#ifdef _WIN32
++          const auto &monitor = session->config.monitor;
++          if (jrc::uses_paced_physical_display(config::sunshine.jrc_managed_mode, config::video.output_name,
++                                              monitor.framerate, monitor.dynamicRange) && config::video.minimum_fps_target == 0.0) {
++            // Capture timestamps still describe host latency. The sender clock keeps paced RTP timestamps
++            // in order when a capture arriving just after a repeat has an older acquisition timestamp.
++            presentation_time = ratecontrol_frame_start;
+           }
++#endif
+           using rtp_tick = std::chrono::duration<uint32_t, std::ratio<1, 90000>>;
+-          uint32_t timestamp = std::chrono::round<rtp_tick>(*packet->frame_timestamp - video_epoch).count();
++          uint32_t timestamp = std::chrono::round<rtp_tick>(presentation_time - video_epoch).count();
+ 
+           // set FEC info now that we know for sure what our percentage will be for this frame
+           for (auto x = 0; x < shards.size(); ++x) {
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -31,6 +31,8 @@
+ #include "display_device.h"
+ #include "globals.h"
+ #include "input.h"
++#include "jrc_capture_lease.hpp"
++#include "jrc_display_target.hpp"
+ #include "logging.h"
+ #include "nvenc/nvenc_encoder.h"
+ #include "platform/common.h"
+@@ -2742,12 +2744,44 @@
+     // set max frame time based on client-requested target framerate.
+     double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (config.framerate / 2);
+     std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
+-    BOOST_LOG(info) << "Minimum FPS target set to ~"sv << minimum_fps_target << "fps ("sv << max_frametime.count() << "ms)"sv;
+ 
+     auto shutdown_event = mail->event<bool>(mail::shutdown);
+     auto packets = mail::man->queue<packet_t>(mail::video_packets);
+     auto idr_events = mail->event<bool>(mail::idr);
+     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
++
++    using cadence_clock = std::chrono::steady_clock;
++    std::unique_ptr<platf::high_precision_timer> cadence_timer;
++    std::chrono::nanoseconds frame_period {};
++    std::optional<cadence_clock::time_point> cadence_start;
++    cadence_clock::time_point next_frame {};
++    uint64_t cadence_epoch = 0;
++    uint64_t new_samples = 0, repeat_frames = 0;
++#ifdef _WIN32
++    if (jrc::uses_paced_physical_display(config::sunshine.jrc_managed_mode, config::video.output_name,
++                                         config.framerate, config.dynamicRange) && !disp->is_hdr() &&
++        config::video.minimum_fps_target == 0.0) {
++      const auto rate = framerate_to_rational(config);
++      frame_period = std::chrono::nanoseconds(1s) * rate.den / rate.num;
++      cadence_timer = platf::create_high_precision_timer();
++      if (!cadence_timer || !*cadence_timer) {
++        cadence_timer.reset();
++        BOOST_LOG(warning) << "JavaRemote could not initialize the fixed display cadence timer";
++      }
++    }
++#endif
++    if (cadence_timer) {
++      BOOST_LOG(info) << "JavaRemote paced fixed display interval: " << frame_period.count() << " ns";
++    } else {
++      BOOST_LOG(info) << "Minimum FPS target set to ~"sv << minimum_fps_target << "fps ("sv << max_frametime.count() << "ms)"sv;
++    }
++    auto report_cadence = util::fail_guard([&]() {
++      if (cadence_start) {
++        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(cadence_clock::now() - *cadence_start).count();
++        BOOST_LOG(info) << "JavaRemote fixed display cadence: " << new_samples << " new samples, "
++                        << repeat_frames << " repeated frames, " << elapsed << " ms";
++      }
++    });
+ 
+     {
+       // Load a dummy image into the AVFrame to ensure we have something to encode
+@@ -2780,16 +2814,42 @@
+ 
+       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+ 
+-      // Encode at a minimum FPS to avoid image quality issues with static content
+-      if (!requested_idr_frame || images->peek()) {
+-        if (auto img = images->pop(max_frametime)) {
+-          frame_timestamp = img->frame_timestamp;
+-          if (session->convert(*img)) {
+-            BOOST_LOG(error) << "Could not convert image"sv;
+-            return;
++      std::shared_ptr<platf::img_t> img;
++      if (cadence_timer) {
++        if (cadence_start) {
++          const auto before = cadence_clock::now();
++          if (before < next_frame) cadence_timer->sleep_for(next_frame - before);
++          const auto now = cadence_clock::now();
++          next_frame += frame_period;
++          // Skip missed intervals after a stall. Sending a burst cannot recover old presentation time.
++          if (next_frame <= now) next_frame = now + frame_period;
++          img = images->try_pop();
++        } else {
++          img = images->pop(max_frametime);
++          if (img) {
++            cadence_epoch = jrc::physical_capture_lease::live_epoch();
++            if (!cadence_epoch) {
++              shutdown_event->raise(true);
++              break;
++            }
++            cadence_start = cadence_clock::now();
++            next_frame = *cadence_start + frame_period;
++          } else if (!shutdown_event->peek() && images->running() && !reinit_event.peek()) {
++            // A repeat can only follow an actual sample from this display.
++            continue;
++          } else {
++            break;
+           }
+-        } else if (!images->running()) {
+-          break;
++        }
++      } else if (!requested_idr_frame || images->peek()) {
++        // The unpaced path keeps its configured minimum FPS for static content.
++        img = images->pop(max_frametime);
++      }
++      if (img) {
++        frame_timestamp = img->frame_timestamp;
++        if (session->convert(*img)) {
++          BOOST_LOG(error) << "Could not convert image"sv;
++          return;
+         }
+       }
+ 
+@@ -2806,10 +2866,19 @@
+       if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
+         break;
+       }
++      if (cadence_start && jrc::physical_capture_lease::live_epoch() != cadence_epoch) {
++        // Stop rather than fill the new timing schedule with pixels from a retired capture.
++        shutdown_event->raise(true);
++        break;
++      }
+ 
+       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+         return;
++      }
++      if (cadence_start) {
++        if (img) ++new_samples;
++        else ++repeat_frames;
+       }
+ 
+       session->request_normal_frame();

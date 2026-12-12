@@ -1,0 +1,533 @@
+{
+  "schemaVersion": 1,
+  "capturedAtUtc": "2026-12-09T13:20:25.809216+00:00",
+  "purpose": "P0 first-fusion source audit; not release/binary/runtime certification",
+  "constraints": {
+    "productSkeleton": "current Java repository",
+    "tailscale": "existing reuse read-only; no SDK/config/service changes",
+    "excluded": [
+      "RustDesk",
+      "proprietary UU driver"
+    ],
+    "executedUpstreamCode": false,
+    "built": false,
+    "installed": false,
+    "hostConfigOrSecretsInspected": false,
+    "sourceOnlyMeaning": "Git source snapshots only; upstream tracked archives/executables may exist inert; never executed or distributed"
+  },
+  "launchGates": {
+    "automaticVersionProbe": "forbidden: config and log side effects",
+    "normalStartup": "blocked: capture probe, NVIDIA shared profile/undo, mDNS",
+    "audioCaptureDisable": "stream_audio=disabled (source proven; runtime untested)",
+    "productionTailnet": "blocked pending independent admin bind and startup isolation design"
+  },
+  "supplementaryEvidence": {
+    "SimpleWebServer": {
+      "purpose": "Verify response-send completion boundary for separately owned managed shutdown patch",
+      "source": "https://github.com/LizardByte-infrastructure/Simple-Web-Server",
+      "commit": "546895a93a29062bb178367b46c7afb72da9881e",
+      "sunshinePinEvidence": "Sunshine@3ced505895a5ed9304e46915d419c51670dc403a package-lock.cmake:110-118",
+      "license": "MIT; Copyright (c) 2014-2020 Ole Christian Eidheim",
+      "files": {
+        "Simple-Web-Server-546895a-server_http.hpp": "60381deda39ba9c9aa5b7d5b864b7e73370b3e0699b4fe0fafb43402efe37795",
+        "Simple-Web-Server-546895a-LICENSE": "5afa89bf6dbbe8a88b50235dc786d047a7f8c8d4142c9981197cdfa53c76bbf5"
+      },
+      "fetchUrls": [
+        "https://raw.githubusercontent.com/LizardByte-infrastructure/Simple-Web-Server/546895a93a29062bb178367b46c7afb72da9881e/server_http.hpp",
+        "https://raw.githubusercontent.com/LizardByte-infrastructure/Simple-Web-Server/546895a93a29062bb178367b46c7afb72da9881e/LICENSE"
+      ],
+      "sourceOnly": true, "executed": false
+    }
+  },
+  "buildPrerequisites": {
+    "Sunshine": {
+      "cmakeSourceMinimum": "3.24", "cmakeDocumentedRequirement": ">3.25", "language": "C++23",
+      "windowsToolchains": ["MSYS2 UCRT64", "MSYS2 CLANGARM64"],
+      "dependencies": ["Boost >=1.89 or locked CPM fallback", "cppwinrt", "curl", "OpenSSL", "Opus", "miniupnpc", "oneVPL", "Qt6 static by default", "native Node.js for Web UI", "remaining gitlinks and CPM-locked sources"],
+      "evidence": ["CMakeLists.txt:1-32", "docs/building.md:1-38,180-236"], "buildAttempted": false
+    },
+    "MoonlightQt": {
+      "windows": ["Qt >=6.11 SDK", "Visual Studio 2026 MSVC; MinGW unsupported"],
+      "macos": ["Qt >=6.11 SDK", "Xcode >=15"],
+      "linux": ["Qt6 recommended or Qt >=5.12", "GCC/Clang", "FFmpeg >=4.0", "SDL2", "Opus", "OpenSSL", "Expat", "platform graphics libraries"],
+      "dependencySetupNotRun": ["setup-deps.ps1", "setup-deps.py", "recursive submodules"],
+      "evidence": ["README.md:43-103", "moonlight-common-c/moonlight-common-c.pro:35-95"], "buildAttempted": false
+    },
+    "MoonlightiOS": {
+      "host": "macOS with Xcode and iOS/tvOS SDK; not buildable here on Windows",
+      "exactMinimumXcodeVersion": null, "iosMainTargetDeployment": "15.0", "tvTargetDeployment": "SDK recommended",
+      "dependencies": ["client-pinned CommonC gitlink and its nested dependencies", "X1Kit gitlink", "bundled platform library provenance review"],
+      "deviceSigning": "local Apple signing team and unique bundle ID needed; no credentials requested",
+      "evidence": ["README.md:13-24", ".github/workflows/ci.yml:17-45", "Moonlight.xcodeproj/project.pbxproj:1135-1193"], "buildAttempted": false
+    },
+    "CommonC": {
+      "cmake": "3.1...4.0", "language": "C11",
+      "dependencies": ["exact bundled ENet gitlink", "nanors gitlink", "OpenSSL >=1.0.2 or explicit MbedTLS", "Expat"],
+      "evidence": ["CMakeLists.txt:2-75", "README.md:9"], "buildAttempted": false
+    },
+    "VDD": {
+      "host": "Windows", "toolchain": "Visual Studio 2026 C++ with matching Windows 28000 SDK and WDK",
+      "dependencies": ["pinned Windows-Driver-Frameworks headers gitlink"],
+      "declaredRuntimeOs": "Windows 10/11", "exactMinimumRuntimeBuild": null, "hdrMinimum": "Windows 11 23H2 (README statement)",
+      "releaseSigningSource": "SignPath release-signing workflow plus catalog membership verification; no actual package verified",
+      "evidence": ["README.md:13-35,111-133", ".github/workflows/ci-validation.yml:217-255", "Virtual Display Driver (HDR)/MttVDD/MttVDD.inf:5-51"], "buildAttempted": false
+    }
+  },
+  "commonCCompatibility": {
+    "MoonlightQt": "81cdfa05e980a706c86f153889ac557eff8be814",
+    "MoonlightiOS": "f900dd4767759c7b9d0e93bcea666b55c69ea62f",
+    "standaloneMatchesQt": true,
+    "standaloneMatchesIOS": false,
+    "compatibilityTested": false
+  },
+  "sources": [
+    {
+      "id": "Sunshine",
+      "url": "https://github.com/LizardByte/Sunshine.git",
+      "path": "tools/upstream-readonly/Sunshine",
+      "baseline": "observed-default-HEAD-analysis-only",
+      "stableReleaseSelected": false,
+      "observedBranch": "master",
+      "commit": "3ced505895a5ed9304e46915d419c51670dc403a",
+      "commitDate": "2026-12-08T22:21:34-05:00",
+      "shallow": true,
+      "submodulesInitialized": false,
+      "gitlinks": [
+        {
+          "path": "packaging/linux/flatpak/deps/flatpak-builder-tools",
+          "commit": "9d86d336a39b9af38b86f114b6ce5820fe260f91",
+          "initialized": false
+        },
+        {
+          "path": "third-party/dockle",
+          "commit": "13ef435901c2db762dc859a66272fe3460385c20",
+          "initialized": false
+        },
+        {
+          "path": "third-party/lizardbyte-common",
+          "commit": "f9d91e1d29b7473f58e43acde4579da4e56c4abe",
+          "initialized": false
+        }
+      ],
+      "license": {
+        "declared": "GPL-3.0-only",
+        "file": "LICENSE",
+        "exception": null,
+        "noticeFiles": [
+          "NOTICE"
+        ],
+        "dependencyLicenseClosureComplete": false
+      },
+      "evidence": {
+        "LICENSE": {
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+          "bytes": 35149,
+          "encoding": "utf-8-sig",
+          "lineCount": 674
+        },
+        "NOTICE": {
+          "sha256": "6e679d2d6fe2c1a78e053e5f9ba91ad1bc0e9e115c23bf26d64c91480cbb783d",
+          "bytes": 172,
+          "encoding": "utf-8-sig",
+          "lineCount": 3
+        },
+        "CMakeLists.txt": {
+          "sha256": "92a36115bdc8414d6806a8415cc765c38458d3e14e39cf86d245aa103947eee6",
+          "bytes": 3466,
+          "encoding": "utf-8-sig",
+          "lineCount": 96
+        },
+        "docs/legal.md": {
+          "sha256": "b9d21d3f1a3faa151b8b275e269789c0e15184371ec69774920da227398c8fd1",
+          "bytes": 1441,
+          "encoding": "utf-8-sig",
+          "lineCount": 21
+        },
+        "docs/building.md": {
+          "sha256": "a2007fdced13c8a766e0cca204723acaef754f105480c6542609e3d56fe0ef1a",
+          "bytes": 9498,
+          "encoding": "utf-8-sig",
+          "lineCount": 298
+        },
+        "src/main.cpp": {
+          "sha256": "ea9293a16864571b6535bb04383790ccf15ba07edd93366ae57683d177c1fbcb",
+          "bytes": 18356,
+          "encoding": "utf-8-sig",
+          "lineCount": 576
+        },
+        "src/config.cpp": {
+          "sha256": "d602d3eb9f4f23465f502950dd3a887358fa41e25d01a56c9977c7e1a1ea8dee",
+          "bytes": 80913,
+          "encoding": "utf-8-sig",
+          "lineCount": 2180
+        },
+        "src/logging.cpp": {
+          "sha256": "c3f43246b366bfadc01d4f855f4ca1ae19fb5a0de6d7134251b384f973a742ca",
+          "bytes": 9929,
+          "encoding": "utf-8-sig",
+          "lineCount": 294
+        },
+        "src/entry_handler.cpp": {
+          "sha256": "3c14cdea31dcba03de1aa6ba23e3b292626b5f9b7f7882c24d126709e78a250a",
+          "bytes": 7407,
+          "encoding": "utf-8-sig",
+          "lineCount": 292
+        },
+        "src/httpcommon.cpp": {
+          "sha256": "ff1aae3972ff347afb0a4980cb85b52056347371dc59ade57c21186f294bfd3a",
+          "bytes": 8613,
+          "encoding": "utf-8-sig",
+          "lineCount": 270
+        },
+        "src/confighttp.cpp": {
+          "sha256": "abce8e54a901f873f7a2fd4db3ec0dcee3df322d369c614a98314f2e994a2fdf",
+          "bytes": 91591,
+          "encoding": "utf-8-sig",
+          "lineCount": 2647
+        },
+        "src/nvhttp.cpp": {
+          "sha256": "6bf653bff0daf5122558cb5e99a81522bea127b303a6f9a5623986d067c12d2d",
+          "bytes": 70982,
+          "encoding": "utf-8-sig",
+          "lineCount": 1975
+        },
+        "src/network.cpp": {
+          "sha256": "0e74fb97e52386db1d3f32b1cb0b9986053a773e87d8247cd7a2e64441794145",
+          "bytes": 8611,
+          "encoding": "utf-8-sig",
+          "lineCount": 302
+        },
+        "src/rtsp.cpp": {
+          "sha256": "1c1096a9d10c45a95aeed21b7f0c4f9c5db747a2d8b148f0a02a5c9eaa1d32b7",
+          "bytes": 54385,
+          "encoding": "utf-8-sig",
+          "lineCount": 1411
+        },
+        "src/rtsp.h": {
+          "sha256": "abb1341a7c6a63e89266a74835b157045b9ccc248a7347f337cca54a727b2677",
+          "bytes": 5364,
+          "encoding": "utf-8-sig",
+          "lineCount": 147
+        },
+        "src/stream.cpp": {
+          "sha256": "acbf1ec8691b57661bbe11f718172baed5477303831fd8b13b3e5a687608c28d",
+          "bytes": 100783,
+          "encoding": "utf-8-sig",
+          "lineCount": 2464
+        },
+        "src/audio.cpp": {
+          "sha256": "8d0950f1e85337367af686930c30c26fbd6aca6f358cb9ee0717bbf2e3857148",
+          "bytes": 11750,
+          "encoding": "utf-8-sig",
+          "lineCount": 382
+        },
+        "src/video.cpp": {
+          "sha256": "5516c132be81668ec688a0fe25f1576e2edf524481bc84add4cbc6621bd66523",
+          "bytes": 150819,
+          "encoding": "utf-8-sig",
+          "lineCount": 4154
+        },
+        "src/process.cpp": {
+          "sha256": "66bba45f78cefece5db0f316d24929f36b3df528fa1678cc645facfc121bfeaa",
+          "bytes": 32447,
+          "encoding": "utf-8-sig",
+          "lineCount": 898
+        },
+        "src/platform/windows/misc.cpp": {
+          "sha256": "8266cb823fb2683ff8e99432541a882b66f1cc5c2bdd918c0f71f0b5cc2adbe7",
+          "bytes": 74719,
+          "encoding": "utf-8-sig",
+          "lineCount": 1910
+        },
+        "src/platform/windows/publish.cpp": {
+          "sha256": "2822abba6e0d0d1eb88317c2dd5d7683a570c7fabef4e40326527a4d4496eaae",
+          "bytes": 10065,
+          "encoding": "utf-8-sig",
+          "lineCount": 284
+        },
+        "src/platform/windows/nvprefs/nvprefs_interface.cpp": {
+          "sha256": "4c03872c09207547dbadf8734e622392c0c35a44366e846190bd364358028d67",
+          "bytes": 7323,
+          "encoding": "utf-8-sig",
+          "lineCount": 222
+        },
+        "src/platform/windows/nvprefs/driver_settings.cpp": {
+          "sha256": "920d14f0b9265b54fd6633aac6abddef0d861b22918f219f2a27217663f1d340",
+          "bytes": 10682,
+          "encoding": "utf-8-sig",
+          "lineCount": 307
+        },
+        "src_assets/windows/assets/apps.json": {
+          "sha256": "8e6370c7431a03d386a3332289e90ec851123c0c2f2b735e14d017c3410bb411",
+          "bytes": 389,
+          "encoding": "utf-8-sig",
+          "lineCount": 22
+        },
+        "src/platform/windows/display_base.cpp": {
+          "sha256": "1f47e5d33959030d260b1e58120278869b9749a14138e8fd82ff906ddeaf3a99",
+          "bytes": 45575,
+          "encoding": "utf-8-sig",
+          "lineCount": 1163
+        }
+      }
+    },
+    {
+      "id": "MoonlightQt",
+      "url": "https://github.com/moonlight-stream/moonlight-qt.git",
+      "path": "tools/upstream-readonly/MoonlightQt",
+      "baseline": "observed-default-HEAD-analysis-only",
+      "stableReleaseSelected": false,
+      "observedBranch": "master",
+      "commit": "cd84021db2e90466214fe25859ccdaca91dafc58",
+      "commitDate": "2026-12-09T01:09:19-06:00",
+      "shallow": true,
+      "submodulesInitialized": false,
+      "gitlinks": [
+        {
+          "path": "app/SDL_GameControllerDB",
+          "commit": "8d9fefd7b810f2541f78cc7a8ccbd185bc84c7a5",
+          "initialized": false
+        },
+        {
+          "path": "moonlight-common-c/moonlight-common-c",
+          "commit": "81cdfa05e980a706c86f153889ac557eff8be814",
+          "initialized": false
+        },
+        {
+          "path": "qmdnsengine/qmdnsengine",
+          "commit": "920c097ffa742e2968290f15d4dde6693aec02e5",
+          "initialized": false
+        }
+      ],
+      "license": {
+        "declared": "GPL-3.0 (root license text)",
+        "file": "LICENSE",
+        "exception": null,
+        "noticeFiles": [],
+        "dependencyLicenseClosureComplete": false
+      },
+      "evidence": {
+        "LICENSE": {
+          "sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2",
+          "bytes": 35141,
+          "encoding": "utf-8-sig",
+          "lineCount": 674
+        },
+        "README.md": {
+          "sha256": "e40672bcc5c8f3c4eb7e1135532cf8ee4cfeaf32ef747dc11abaa0b3fc074a7a",
+          "bytes": 8532,
+          "encoding": "utf-8-sig",
+          "lineCount": 114
+        },
+        ".gitmodules": {
+          "sha256": "63a3eaaa876f4700eb43e95a40c40d83b025ecf53917c42e5133ea2ae65509fc",
+          "bytes": 415,
+          "encoding": "utf-8-sig",
+          "lineCount": 9
+        },
+        "moonlight-common-c/moonlight-common-c.pro": {
+          "sha256": "d8d3b84b84ede08510cce0debe00a0a6f1ec89521dbf4cb7ebfe13f952ec60e0",
+          "bytes": 2774,
+          "encoding": "utf-8-sig",
+          "lineCount": 100
+        }
+      }
+    },
+    {
+      "id": "MoonlightiOS",
+      "url": "https://github.com/moonlight-stream/moonlight-ios.git",
+      "path": "tools/upstream-readonly/MoonlightiOS",
+      "baseline": "observed-default-HEAD-analysis-only",
+      "stableReleaseSelected": false,
+      "observedBranch": "master",
+      "commit": "02dc9780496eeeac6d01c8bbdccb8b6fe71ef28a",
+      "commitDate": "2026-09-26T16:07:06-05:00",
+      "shallow": true,
+      "submodulesInitialized": false,
+      "gitlinks": [
+        {
+          "path": "X1Kit",
+          "commit": "6e842ae9d5a21916d7c9693c7385d1ac672bc4fa",
+          "initialized": false
+        },
+        {
+          "path": "moonlight-common/moonlight-common-c",
+          "commit": "f900dd4767759c7b9d0e93bcea666b55c69ea62f",
+          "initialized": false
+        }
+      ],
+      "license": {
+        "declared": "GPL-3.0 (root license text)",
+        "file": "LICENSE.txt",
+        "exception": "App Store Distribution Exception, LICENSE.txt:676-682",
+        "noticeFiles": [],
+        "dependencyLicenseClosureComplete": false
+      },
+      "evidence": {
+        "LICENSE.txt": {
+          "sha256": "2d0e36492509bd2a06070d3fafb8f9599b72244b19bb64d262f3bbe9270b6170",
+          "bytes": 35536,
+          "encoding": "utf-8-sig",
+          "lineCount": 682
+        },
+        "README.md": {
+          "sha256": "235352cb3070a8db443f59424d47de2f0c8e5889d04bacc13fa2c3ff19703774",
+          "bytes": 1964,
+          "encoding": "utf-8-sig",
+          "lineCount": 24
+        },
+        ".gitmodules": {
+          "sha256": "4ff74d6bcb953ce9db0ff7f43aa1673efc3737cf26e70374b87bbb4eaeb81dfd",
+          "bytes": 238,
+          "encoding": "utf-8-sig",
+          "lineCount": 6
+        },
+        ".github/workflows/ci.yml": {
+          "sha256": "bbab6158c053f43485db6944a279387ee2a7c53531a784b6e4fd4190945cc74a",
+          "bytes": 1118,
+          "encoding": "utf-8-sig",
+          "lineCount": 45
+        },
+        "Moonlight.xcodeproj/project.pbxproj": {
+          "sha256": "2fe15ade60c6cdc826b4c68dd89a0ab63abaf87dc4347244ce462a98464974e3",
+          "bytes": 90574,
+          "encoding": "utf-8-sig",
+          "lineCount": 1387
+        }
+      }
+    },
+    {
+      "id": "CommonC",
+      "url": "https://github.com/moonlight-stream/moonlight-common-c.git",
+      "path": "tools/upstream-readonly/CommonC",
+      "baseline": "observed-default-HEAD-analysis-only",
+      "stableReleaseSelected": false,
+      "observedBranch": "master",
+      "commit": "81cdfa05e980a706c86f153889ac557eff8be814",
+      "commitDate": "2026-12-09T00:51:51-06:00",
+      "shallow": true,
+      "submodulesInitialized": false,
+      "gitlinks": [
+        {
+          "path": "enet",
+          "commit": "dc2b340ad5014bdda041b331a118410569475e04",
+          "initialized": false
+        },
+        {
+          "path": "nanors",
+          "commit": "5438d0e7a3740edd3986b3d844a0988113bfa228",
+          "initialized": false
+        }
+      ],
+      "license": {
+        "declared": "GPL-3.0 (root license text)",
+        "file": "LICENSE.txt",
+        "exception": "App Store Distribution Exception, LICENSE.txt:676-682",
+        "noticeFiles": [],
+        "dependencyLicenseClosureComplete": false
+      },
+      "evidence": {
+        "LICENSE.txt": {
+          "sha256": "91dce0f5e08fded79f0eaecd83d8eef8611ed82dfdac4a0eedcbcdcb5f5eb3c8",
+          "bytes": 35530,
+          "encoding": "utf-8-sig",
+          "lineCount": 682
+        },
+        "README.md": {
+          "sha256": "5455ac2e6e6931f26c1f08544b7b49708a8be2b8e7c46099fcb60dd9db118b96",
+          "bytes": 1076,
+          "encoding": "utf-8-sig",
+          "lineCount": 9
+        },
+        "CMakeLists.txt": {
+          "sha256": "29d303bd4b0bb1f7f1751b7d83545871133974007d354f40588833b7903773fd",
+          "bytes": 3324,
+          "encoding": "utf-8-sig",
+          "lineCount": 97
+        },
+        ".gitmodules": {
+          "sha256": "190068cbdbdacde16ded9f17eeb5d4497e7093b12680560dc1383f51240c1beb",
+          "bytes": 161,
+          "encoding": "utf-8-sig",
+          "lineCount": 6
+        },
+        "src/Limelight.h": {
+          "sha256": "b3dcd6bc0e530b9842d44822e1aa1fc033b1774440af62da6a401b16163a8769",
+          "bytes": 56160,
+          "encoding": "utf-8-sig",
+          "lineCount": 1121
+        }
+      }
+    },
+    {
+      "id": "VDD",
+      "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver.git",
+      "path": "tools/upstream-readonly/VDD",
+      "baseline": "observed-default-HEAD-analysis-only",
+      "stableReleaseSelected": false,
+      "observedBranch": "master",
+      "commit": "dc71c439285e29959c10c7597387a713bebdb42d",
+      "commitDate": "2026-12-03T03:14:11-08:00",
+      "shallow": true,
+      "submodulesInitialized": false,
+      "gitlinks": [
+        {
+          "path": "ThirdParty/Windows-Driver-Frameworks",
+          "commit": "3b9780e847cf68d6199dafe0f87650cf1f9c227f",
+          "initialized": false
+        }
+      ],
+      "license": {
+        "declared": "MIT",
+        "file": "LICENSE",
+        "exception": null,
+        "noticeFiles": [],
+        "dependencyLicenseClosureComplete": false
+      },
+      "evidence": {
+        "LICENSE": {
+          "sha256": "18410203392d42d8dac0ac33a727d04696bb6ffbff8493975466fa8aedc2cb27",
+          "bytes": 1093,
+          "encoding": "utf-8-sig",
+          "lineCount": 21
+        },
+        "README.md": {
+          "sha256": "1ba4c6e6dddf7755ce79b85d95591979d3522a650c1df581a85abdd0472ff555",
+          "bytes": 16604,
+          "encoding": "utf-8-sig",
+          "lineCount": 133
+        },
+        ".gitmodules": {
+          "sha256": "f0b532ad6ecbbe59642ca10400a1e73fbc31574db16dfca2cf5afa488723d075",
+          "bytes": 165,
+          "encoding": "utf-8-sig",
+          "lineCount": 3
+        },
+        ".github/workflows/ci-validation.yml": {
+          "sha256": "2d983d0c8dd5051bf8c9a65aa8a3c63ba127892d92c8821fa6754ef9d4976025",
+          "bytes": 18833,
+          "encoding": "utf-8-sig",
+          "lineCount": 400
+        },
+        "Virtual Display Driver (HDR)/MttVDD/Driver.cpp": {
+          "sha256": "e5b699d002dfa11435ac41becbcaee1f1315418a3906bbbd3a2d6a3ad23c3078",
+          "bytes": 179039,
+          "encoding": "utf-8-sig",
+          "lineCount": 5117
+        },
+        "Virtual Display Driver (HDR)/MttVDD/MttVDD.vcxproj": {
+          "sha256": "32a36f8c78336df85285957c02bf3e251989fa98d2bc6c67f1742ce63a16f885",
+          "bytes": 21376,
+          "encoding": "utf-8-sig",
+          "lineCount": 374
+        },
+        "Virtual Display Driver (HDR)/MttVDD/MttVDD.inf": {
+          "sha256": "c2e5a5b34d840b77977c82fed9a2ed9036a71dfd257ec0d7b1bb9b84516aa523",
+          "bytes": 4200,
+          "encoding": "utf-16",
+          "lineCount": 77
+        }
+      }
+    }
+  ]
+}
