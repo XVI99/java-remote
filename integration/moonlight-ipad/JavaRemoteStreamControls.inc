@@ -383,7 +383,7 @@
 - (void)jrcStatsChanged {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults setBool:_jrcStats.on forKey:@"JRStatsVisible"];
-    [defaults setDouble:1 - _jrcTransparency.value / 100.0 forKey:@"JRStatsBackgroundOpacity"];
+    [defaults setDouble:1 - round(_jrcTransparency.value) / 100.0 forKey:@"JRStatsBackgroundOpacity"];
     [self jrcUpdateStats];
 }
 
@@ -404,12 +404,13 @@
     [self jrcUpdatePrivacy:report[@"privacy"]];
     [self jrcUpdateClipboardUI:report];
     _jrcHandle.accessibilityValue = _jrcWatchOnly ? @"观看模式" : @"控制模式";
-    _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor;
-    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled() || self.traitCollection.accessibilityContrast == UIAccessibilityContrastHigh;
-    double transparency = solid ? 0 : round(_jrcTransparency.value);
-    _jrcTransparency.enabled = !solid;
+    _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor && !_jrcTransparency.tracking;
+    // An explicit HUD choice is independent of the popover material.
+    double transparency = round(_jrcTransparency.value);
     _jrcAlphaValue.text = [NSString stringWithFormat:@"%.0f%%", transparency];
+    _jrcTransparency.accessibilityValue = _jrcAlphaValue.text;
     _jrcHUD.backgroundColor = [UIColor colorWithWhite:0.04 alpha:1 - transparency / 100.0];
+    _jrcHUDPrimary.layer.shadowRadius = _jrcHUDDetail.layer.shadowRadius = transparency >= 50 ? 2.0 : 1.5;
     video_stats_t stats;
     NSString *codec = nil;
     BOOL valid = [_streamMan jrcVideoStats:&stats codec:&codec] && stats.endTime > stats.startTime &&
@@ -423,9 +424,9 @@
     NSString *lost = valid ? [NSString stringWithFormat:@"%.1f%%", 100.0 * stats.networkDroppedFrames / stats.totalFrames] : @"—";
     double target = [report[@"encoderKbps"] doubleValue] / 1000;
     NSString *bitrate = target > 0 ? [NSString stringWithFormat:@"%.1f Mbps", target] : @"—";
-    _jrcHUDPrimary.text = _jrcStats.on ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
+    _jrcHUDPrimary.text = (_jrcStats.on || _jrcTransparency.tracking) ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
     NSString *mode = _jrcRate.automatic && _jrcRateSupported ? [NSString stringWithFormat:@"自动 %.0f%%", _jrcRate.target / 10.0] : @"固定码率";
-    _jrcHUDDetail.hidden = !_jrcStats.on;
+    _jrcHUDDetail.hidden = !_jrcStats.on && !_jrcTransparency.tracking;
     _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 恢复 %u 包 / 失败 %u 帧\n%d × %d    %u 包    %@",
                           variation, lost, _jrcFecRecovered, _jrcFecFailed, self.streamConfig.width,
                           self.streamConfig.height, _jrcVideoPackets, mode];
@@ -530,9 +531,13 @@
     _jrcAlphaValue = [self jrcLabel:nil style:UIFontTextStyleSubheadline];
     _jrcTransparency = [UISlider new];
     _jrcTransparency.maximumValue = 100;
+    _jrcTransparency.continuous = YES;
+    _jrcTransparency.accessibilityHint = @"0% 为实色背景，100% 只显示文字";
     _jrcTransparency.value = 100 * (1 - [defaults doubleForKey:@"JRStatsBackgroundOpacity"]);
     _jrcTransparency.accessibilityLabel = @"网络面板背景透明度";
     [_jrcTransparency addTarget:self action:@selector(jrcStatsChanged) forControlEvents:UIControlEventValueChanged];
+    [_jrcTransparency addTarget:self action:@selector(jrcUpdateStats)
+               forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     _jrcDisplay = [self jrcButton:@"切换显示器" icon:@"jr-monitor" action:@selector(jrcSwitchDisplay:)];
     _jrcKeyboard = [self jrcButton:@"打开键盘" icon:@"jr-keyboard" action:@selector(jrcShowKeyboard)];
     _jrcTextSync = [self jrcSwitch:@"自动同步剪贴板" on:NO action:@selector(jrcToggleTextSync)];
