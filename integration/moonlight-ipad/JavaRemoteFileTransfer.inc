@@ -118,10 +118,12 @@ static double JRFileNow(void) {
 // The private key stays in Security.framework. Cache only the public proof
 // and bind it to the account, host certificate, route and current challenge.
 static NSDictionary *JRFileCredentials(JRCAccount *account, JRDesktopClient *client,
-                                       NSDictionary *direct, NSString *source) {
+                                       NSDictionary *direct, NSString *source, BOOL screen) {
     NSDictionary *peer = direct[@"self"];
     NSString *challenge = [account.fileChallenges objectForKey:peer[@"address"]];
     if (!JRFileDigest(challenge) || ![challenge isEqual:direct[@"fileChallenge"]]) return nil;
+    if (screen) challenge = JRCDigest([[@"giantsRemote-screen-v1\n" stringByAppendingString:challenge]
+                                      dataUsingEncoding:NSASCIIStringEncoding]);
     NSString *scope = [NSString stringWithFormat:@"%@/%@/%@/%@/%@", source, peer[@"address"],
                         peer[@"id"], peer[@"certificate"], challenge];
     NSCache *cache = account.fileProofs;
@@ -148,8 +150,8 @@ static NSDictionary *JRFileCredentials(JRCAccount *account, JRDesktopClient *cli
 
 // Use the pinned desktop certificate in addition to the account proofs.
 // A sync response can advertise a destination but cannot enroll a new host.
-static NSString *JRFileVerifyDirect(JRCAccount *account, NSDictionary *peer, NSData *pin, NSString *source,
-                                    BOOL checkPairing, NSDictionary **proof, NSString **error) {
+static NSString *JRVerifyDesktop(JRCAccount *account, NSDictionary *peer, NSData *pin, NSString *source,
+                                    BOOL checkPairing, BOOL screen, NSDictionary **proof, NSString **error) {
     NSString *address = peer[@"address"];
     if (!source.length || ![JRCSource(address) isEqual:source] ||
         ![JRCDigest(pin) isEqual:peer[@"certificate"]]) {
@@ -158,7 +160,16 @@ static NSString *JRFileVerifyDirect(JRCAccount *account, NSDictionary *peer, NSD
     }
     NSDictionary *direct = [account exchange:address devices:@[] pin:nil receiving:YES error:error];
     if (!direct) return nil;
-    NSString *inbox = JRFileInbox(direct, peer);
+    NSString *inbox;
+    if (screen) {
+        NSDictionary *host = direct[@"self"];
+        if (![host[@"host"] boolValue] || ![host[@"id"] isEqual:peer[@"id"]] ||
+            ![host[@"certificate"] isEqual:peer[@"certificate"]] || ![host[@"port"] isEqual:peer[@"port"]]) {
+            *error = @"电脑身份已变化，请重新选择电脑。";
+            return nil;
+        }
+        inbox = @"screen";
+    } else inbox = JRFileInbox(direct, peer);
     if (!inbox) {
         *error = @"电脑身份或收件设置未通过验证，请确认两端已更新并配对。";
         return nil;
@@ -167,18 +178,23 @@ static NSString *JRFileVerifyDirect(JRCAccount *account, NSDictionary *peer, NSD
         JRDesktopClient *client = [[JRDesktopClient alloc] initWithAddress:address
             httpsPort:[peer[@"port"] intValue] - 5 serverCert:pin];
         BOOL paired = [client confirmPairing];
-        if (paired && proof) *proof = JRFileCredentials(account,client,direct,source);
+        if (paired && proof) *proof = JRFileCredentials(account,client,direct,source,screen);
         [client close];
         if (!paired) {
             *error = @"未能验证原电脑的配对状态，请先从工作台重新连接。";
             return nil;
         }
         if (proof && !*proof) {
-            *error = @"文件授权尚未同步，请确认两端已更新并重新同步设备。";
+            *error = screen ? @"请更新电脑端 giantsRemote 后重试超级屏。" : @"暂时无法读取电脑目录，请检查两端版本。";
             return nil;
         }
     }
     return inbox;
+}
+
+static NSString *JRFileVerifyDirect(JRCAccount *account, NSDictionary *peer, NSData *pin, NSString *source,
+                                    BOOL checkPairing, NSDictionary **proof, NSString **error) {
+    return JRVerifyDesktop(account,peer,pin,source,checkPairing,NO,proof,error);
 }
 
 static NSString *JRFileVerify(JRCAccount *account, NSDictionary *peer, NSData *pin, NSString *source,
@@ -286,7 +302,7 @@ static NSString *JRFileVerify(JRCAccount *account, NSDictionary *peer, NSData *p
         channel:_channel timeout:_flow.step == JRFilePublish ? 20 : _flow.step == JRFileData ? 12 : 5 error:&error];
     double now = JRFileNow();
     if (!reply) return _publishing ? @"未收到保存确认，请先在电脑上核对收件目录。" : error ?: @"网络中断，发送已停止。";
-    if ([reply[@"reason"] isEqual:@"pair"]) return @"文件授权已变化，请在工作台重新同步并检查配对。";
+    if ([reply[@"reason"] isEqual:@"pair"]) return @"连接已变化，未发送文件。请重新选择电脑。";
     if (_flow.step == JRFileStart && _destination && ![_destination isEqual:reply[@"destination"]])
         return @"电脑未确认所选文件夹，已停止发送。";
     if (!JRFileAccept(&_flow, reply, _inbox, bytes.length, started, now)) {

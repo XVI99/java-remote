@@ -175,6 +175,7 @@
 - (void)jrcClosePanel {
     if (!_jrcReady || _jrcClosing) return;
     _jrcBackdrop.hidden = _jrcPanel.hidden = YES;
+    [self jrcApplyHUD];
     _jrcHandle.hidden = NO;
     _exitSwipeRecognizer.enabled = YES;
     if (self.presentedViewController.isBeingDismissed) {
@@ -192,6 +193,8 @@
         _jrcPages[i].hidden = i != _jrcSections.selectedSegmentIndex;
     }
     _jrcScroll.contentOffset = CGPointZero;
+    [self jrcApplyHUD];
+    if (_jrcReady) [self jrcUpdateStats];
 }
 
 - (void)jrcChangeMode {
@@ -380,10 +383,40 @@
     [self jrcUpdatePrivacy:[self jrcDesktopReport][@"privacy"]];
 }
 
+- (BOOL)jrcHUDPreview {
+    return !_jrcPanel.hidden && _jrcSections.selectedSegmentIndex == 2;
+}
+
+- (void)jrcApplyHUD {
+    NSInteger value = MAX(0, MIN(100, lround(_jrcTransparency.value)));
+    BOOL preview = [self jrcHUDPreview];
+    _jrcHUD.hidden = !_jrcReady || _jrcClosing || (!_jrcStats.on && !_jrcPoor && !preview);
+    // Only the independent backing view fades. Keep the glyphs and the stream opaque.
+    _jrcHUDBackground.alpha = (100 - value) / 100.0;
+    _jrcHUDPrimary.layer.shadowRadius = _jrcHUDDetail.layer.shadowRadius = value >= 50 ? 2 : 1.5;
+    _jrcAlphaValue.text = [NSString stringWithFormat:@"%ld%%", (long)value];
+    _jrcTransparency.accessibilityValue = _jrcAlphaValue.text;
+    _jrcAlphaSteps.selectedSegmentIndex = value % 25 ? UISegmentedControlNoSegment : value / 25;
+    if (_jrcHUDLeft.active != preview) {
+        (preview ? _jrcHUDRight : _jrcHUDLeft).active = NO;
+        (preview ? _jrcHUDLeft : _jrcHUDRight).active = YES;
+    }
+}
+
+- (void)jrcAlphaChanged {
+    [NSUserDefaults.standardUserDefaults setDouble:1 - round(_jrcTransparency.value) / 100.0
+                                           forKey:@"JRStatsBackgroundOpacity"];
+    [self jrcApplyHUD];
+}
+
+- (void)jrcAlphaPreset:(UISegmentedControl *)sender {
+    if (sender.selectedSegmentIndex < 0) return;
+    _jrcTransparency.value = sender.selectedSegmentIndex * 25;
+    [self jrcAlphaChanged];
+}
+
 - (void)jrcStatsChanged {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setBool:_jrcStats.on forKey:@"JRStatsVisible"];
-    [defaults setDouble:1 - round(_jrcTransparency.value) / 100.0 forKey:@"JRStatsBackgroundOpacity"];
+    [NSUserDefaults.standardUserDefaults setBool:_jrcStats.on forKey:@"JRStatsVisible"];
     [self jrcUpdateStats];
 }
 
@@ -404,13 +437,7 @@
     [self jrcUpdatePrivacy:report[@"privacy"]];
     [self jrcUpdateClipboardUI:report];
     _jrcHandle.accessibilityValue = _jrcWatchOnly ? @"观看模式" : @"控制模式";
-    _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor && !_jrcTransparency.tracking;
-    // An explicit HUD choice is independent of the popover material.
-    double transparency = round(_jrcTransparency.value);
-    _jrcAlphaValue.text = [NSString stringWithFormat:@"%.0f%%", transparency];
-    _jrcTransparency.accessibilityValue = _jrcAlphaValue.text;
-    _jrcHUD.backgroundColor = [UIColor colorWithWhite:0.04 alpha:1 - transparency / 100.0];
-    _jrcHUDPrimary.layer.shadowRadius = _jrcHUDDetail.layer.shadowRadius = transparency >= 50 ? 2.0 : 1.5;
+    [self jrcApplyHUD];
     video_stats_t stats;
     NSString *codec = nil;
     BOOL valid = [_streamMan jrcVideoStats:&stats codec:&codec] && stats.endTime > stats.startTime &&
@@ -424,9 +451,9 @@
     NSString *lost = valid ? [NSString stringWithFormat:@"%.1f%%", 100.0 * stats.networkDroppedFrames / stats.totalFrames] : @"—";
     double target = [report[@"encoderKbps"] doubleValue] / 1000;
     NSString *bitrate = target > 0 ? [NSString stringWithFormat:@"%.1f Mbps", target] : @"—";
-    _jrcHUDPrimary.text = (_jrcStats.on || _jrcTransparency.tracking) ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
+    _jrcHUDPrimary.text = (_jrcStats.on || [self jrcHUDPreview]) ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
     NSString *mode = _jrcRate.automatic && _jrcRateSupported ? [NSString stringWithFormat:@"自动 %.0f%%", _jrcRate.target / 10.0] : @"固定码率";
-    _jrcHUDDetail.hidden = !_jrcStats.on && !_jrcTransparency.tracking;
+    _jrcHUDDetail.hidden = !_jrcStats.on && ![self jrcHUDPreview];
     _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 恢复 %u 包 / 失败 %u 帧\n%d × %d    %u 包    %@",
                           variation, lost, _jrcFecRecovered, _jrcFecFailed, self.streamConfig.width,
                           self.streamConfig.height, _jrcVideoPackets, mode];
@@ -535,9 +562,12 @@
     _jrcTransparency.accessibilityHint = @"0% 为实色背景，100% 只显示文字";
     _jrcTransparency.value = 100 * (1 - [defaults doubleForKey:@"JRStatsBackgroundOpacity"]);
     _jrcTransparency.accessibilityLabel = @"网络面板背景透明度";
-    [_jrcTransparency addTarget:self action:@selector(jrcStatsChanged) forControlEvents:UIControlEventValueChanged];
-    [_jrcTransparency addTarget:self action:@selector(jrcUpdateStats)
-               forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    _jrcTransparency.accessibilityIdentifier = @"networkTransparency";
+    [_jrcTransparency.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [_jrcTransparency addTarget:self action:@selector(jrcAlphaChanged) forControlEvents:UIControlEventValueChanged];
+    _jrcAlphaSteps = [[UISegmentedControl alloc] initWithItems:@[@"0%", @"25%", @"50%", @"75%", @"100%"]];
+    _jrcAlphaSteps.accessibilityLabel = @"网络背景透明度预设";
+    [_jrcAlphaSteps addTarget:self action:@selector(jrcAlphaPreset:) forControlEvents:UIControlEventValueChanged];
     _jrcDisplay = [self jrcButton:@"切换显示器" icon:@"jr-monitor" action:@selector(jrcSwitchDisplay:)];
     _jrcKeyboard = [self jrcButton:@"打开键盘" icon:@"jr-keyboard" action:@selector(jrcShowKeyboard)];
     _jrcTextSync = [self jrcSwitch:@"自动同步剪贴板" on:NO action:@selector(jrcToggleTextSync)];
@@ -548,7 +578,7 @@
     _jrcPaste = [self jrcButton:@"将 iPad 内容粘贴到电脑" icon:@"jr-clipboard" action:@selector(jrcPasteLocal)];
     return [self jrcStack:@[
         [self jrcRow:@"显示详细网络状态" icon:@"jr-activity" control:_jrcStats],
-        [self jrcRow:@"背景透明度" icon:@"jr-eye" control:_jrcAlphaValue], _jrcTransparency,
+        [self jrcRow:@"背景透明度" icon:@"jr-eye" control:_jrcAlphaValue], _jrcTransparency, _jrcAlphaSteps,
         _jrcDisplay, _jrcKeyboard,
         [self jrcRow:@"自动同步剪贴板" icon:@"jr-clipboard" control:_jrcTextSync],
         _jrcClipInfo, _jrcClipStatus, _jrcCopy, _jrcPaste,
@@ -560,14 +590,22 @@
     _jrcHUDPrimary = [UILabel new];
     _jrcHUDDetail = [UILabel new];
     UIStackView *hud = [self jrcStack:@[_jrcHUDPrimary, _jrcHUDDetail]];
-    _jrcHUD = hud;
-    hud.hidden = YES;
-    hud.userInteractionEnabled = NO;
+    UIView *overlay = [UIView new];
+    _jrcHUD = overlay;
+    _jrcHUDBackground = [UIView new];
+    _jrcHUDBackground.accessibilityIdentifier = @"networkBackground";
+    _jrcHUDBackground.backgroundColor = [UIColor colorWithWhite:0.04 alpha:1];
+    _jrcHUDBackground.translatesAutoresizingMaskIntoConstraints = NO;
+    [overlay addSubview:_jrcHUDBackground];
+    [overlay addSubview:hud];
+    overlay.hidden = YES;
+    overlay.userInteractionEnabled = NO;
+    overlay.translatesAutoresizingMaskIntoConstraints = NO;
     hud.spacing = 3;
     hud.layoutMargins = UIEdgeInsetsMake(9, 13, 9, 13);
     hud.layoutMarginsRelativeArrangement = YES;
-    hud.layer.cornerRadius = 14;
-    hud.layer.cornerCurve = kCACornerCurveContinuous;
+    _jrcHUDBackground.layer.cornerRadius = 14;
+    _jrcHUDBackground.layer.cornerCurve = kCACornerCurveContinuous;
     for (UILabel *label in @[_jrcHUDPrimary, _jrcHUDDetail]) {
         label.textColor = UIColor.whiteColor;
         label.font = [UIFont monospacedDigitSystemFontOfSize:label == _jrcHUDPrimary ? 13 : 12
@@ -579,12 +617,22 @@
         label.layer.shadowOffset = CGSizeMake(0, 1);
     }
     hud.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:hud];
+    [self.view addSubview:overlay];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    _jrcHUDLeft = [overlay.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14];
+    _jrcHUDRight = [overlay.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14];
     [NSLayoutConstraint activateConstraints:@[
-        [hud.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
-        [hud.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:14],
-        [hud.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-14]
+        [_jrcHUDBackground.leadingAnchor constraintEqualToAnchor:overlay.leadingAnchor],
+        [_jrcHUDBackground.trailingAnchor constraintEqualToAnchor:overlay.trailingAnchor],
+        [_jrcHUDBackground.topAnchor constraintEqualToAnchor:overlay.topAnchor],
+        [_jrcHUDBackground.bottomAnchor constraintEqualToAnchor:overlay.bottomAnchor],
+        [hud.leadingAnchor constraintEqualToAnchor:overlay.leadingAnchor],
+        [hud.trailingAnchor constraintEqualToAnchor:overlay.trailingAnchor],
+        [hud.topAnchor constraintEqualToAnchor:overlay.topAnchor],
+        [hud.bottomAnchor constraintEqualToAnchor:overlay.bottomAnchor],
+        _jrcHUDRight,
+        [overlay.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-28],
+        [overlay.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-14]
     ]];
 }
 
@@ -646,6 +694,7 @@
     UIStackView *pages = [self jrcStack:_jrcPages];
     pages.translatesAutoresizingMaskIntoConstraints = NO;
     _jrcScroll = [UIScrollView new];
+    _jrcScroll.delaysContentTouches = NO;
     _jrcScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [_jrcScroll addSubview:pages];
     UIButton *leave = [self jrcButton:@"断开连接" icon:@"jr-log-out" action:@selector(jrcConfirmLeave)];

@@ -26,17 +26,24 @@
     else _jrcClipInfo.text = @"等待主机确认控制权限。";
 }
 
+- (void)jrcCancelClipboardTransfer {
+    JRDesktopClient *client = _jrcTextClient;
+    _jrcTextClient = nil;
+    [_jrcClipRead cancel];
+    _jrcClipRead = nil;
+    [client close];
+    _jrcCopying = NO;
+    _jrcPasteUntil = 0;
+    _jrcPasteBlocked = NO;
+}
+
 - (void)jrcStopTextSync {
     ++_jrcCopyToken;
     [NSNotificationCenter.defaultCenter removeObserver:self name:UIPasteboardChangedNotification object:nil];
-    [_jrcClipRead cancel];
-    _jrcClipRead = nil;
-    [_jrcTextClient close];
-    _jrcTextClient = nil;
+    [self jrcCancelClipboardTransfer];
     _jrcTextSync.on = NO;
-    _jrcCopying = _jrcClipV2 = _jrcPasteBlocked = NO;
+    _jrcClipV2 = _jrcRemoteCopy = NO;
     _jrcTextScope = _jrcTextRevision = nil;
-    _jrcPasteUntil = 0;
     _jrcClipAfter = 0;
     [self jrcClipMessage:nil];
 }
@@ -109,8 +116,10 @@
     }
     if (_jrcClipV2 && local != _jrcKnownLocal && [board containsPasteboardTypes:@[JRClipOrigin]]) {
         _jrcKnownLocal = local;
+        if (_jrcRemoteCopy) _jrcRemoteCopyLocal = local;
         _jrcPasteBlocked = NO;
     }
+    if (local != _jrcRemoteCopyLocal) _jrcRemoteCopy = NO;
     switch (JRClipDecide(_jrcClipV2 && local != _jrcKnownLocal, ![remote isEqual:_jrcTextRevision])) {
         case JRClipConflict:
             _jrcKnownLocal = local;
@@ -175,19 +184,20 @@
     if (!_jrcTextSync.on || !_jrcClipV2 || !_jrcTextRevision || ![self jrcCanUseClipboard]) return NO;
     UIPasteboard *board = UIPasteboard.generalPasteboard;
     NSInteger local = board.changeCount;
-    // A failed or conflicting iPad upload must never paste an unrelated old
-    // Windows item. A new copy, a confirmed transfer or opting out clears it.
-    if (local == _jrcKnownLocal) {
-        if (_jrcPasteBlocked) {
-            [self jrcClipMessage:@"上次复制尚未同步，请重新复制后再粘贴。"];
-            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, _jrcClipStatus.text);
-        }
-        return _jrcPasteBlocked;
-    }
+    // The Windows clipboard already holds the selection. Its download may be
+    // delayed, in progress or unsupported (files), none of which blocks paste.
+    if (_jrcRemoteCopy && local == _jrcRemoteCopyLocal) return NO;
+    _jrcRemoteCopy = NO;
+    if (local == _jrcKnownLocal && !_jrcPasteBlocked) return NO;
     if ([board containsPasteboardTypes:@[JRClipOrigin]]) return NO;
     _jrcPasteUntil = CACurrentMediaTime() + 30;
     _jrcPasteLocal = local;
-    [self jrcRefreshClipboard];
+    // Retry a failed local upload on explicit paste, never paste unrelated
+    // Windows data while the selected iPad content is still outstanding.
+    NSDictionary *report = _jrcDesktop.latestReport;
+    if (_jrcPasteBlocked && local == _jrcKnownLocal && JRClipV2(report) &&
+        [report[@"textScope"] isEqual:_jrcTextScope]) [self jrcExchangeClipboard:YES automatic:YES];
+    else [self jrcRefreshClipboard];
     return YES;
 }
 
@@ -195,8 +205,8 @@
     if (![self jrcCanUseClipboard] || !_streamView.userInteractionEnabled ||
         !_jrcPanel.hidden || self.presentedViewController || !self.view.window.isKeyWindow) return;
     // The host synthesizes Ctrl only when the physical key is not held.
-    int down = LiSendKeyboardEvent(0x56, KEY_ACTION_DOWN, MODIFIER_CTRL);
-    int up = LiSendKeyboardEvent(0x56, KEY_ACTION_UP, MODIFIER_CTRL);
+    int down = LiSendKeyboardEvent(0x8056, KEY_ACTION_DOWN, MODIFIER_CTRL);
+    int up = LiSendKeyboardEvent(0x8056, KEY_ACTION_UP, MODIFIER_CTRL);
     if (down || up) [self jrcClipMessage:@"已发送到电脑剪贴板，请手动粘贴。"];
 }
 
@@ -214,6 +224,7 @@
     if (state == JRClipComplete && item && unchanged) {
         [board setItems:@[item] options:@{UIPasteboardOptionLocalOnly:@YES}];
         _jrcKnownLocal = board.changeCount;
+        if (_jrcRemoteCopy) _jrcRemoteCopyLocal = _jrcKnownLocal;
         _jrcTextRevision = revision;
         message = @"已复制到 iPad。";
     } else if (state == JRClipComplete && sending) {
@@ -365,8 +376,15 @@
 
 - (void)jrcDidSendCopy {
     if (![self jrcCanUseClipboard]) return;
+    // A remote C/X supersedes pending iPad transfers, even before a fresh
+    // revision arrives. Keep automatic sync active for subsequent copies.
+    [self jrcCancelClipboardTransfer];
+    _jrcRemoteCopy = YES;
+    _jrcRemoteCopyLocal = _jrcKnownLocal = UIPasteboard.generalPasteboard.changeCount;
+    [self jrcClipMessage:nil];
+    [self jrcUpdateClipboardUI:_jrcDesktop.latestReport];
     NSDictionary *report = _jrcDesktop.latestReport;
     if (!JRClipGrant(report)) return;
     [self jrcAwaitCopy:++_jrcCopyToken previous:report[@"clipboardRevision"] scope:report[@"textScope"]
-                 local:UIPasteboard.generalPasteboard.changeCount deadline:CACurrentMediaTime() + 2.5];
+                 local:_jrcRemoteCopyLocal deadline:CACurrentMediaTime() + 2.5];
 }

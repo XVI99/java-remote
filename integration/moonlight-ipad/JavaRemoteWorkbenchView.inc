@@ -7,6 +7,7 @@
 - (void)jrcForgetHost:(TemporaryHost *)host;
 - (void)jrcShowQuality;
 - (void)jrcSendFileTo:(TemporaryHost *)host;
+- (void)jrcSuperScreen:(TemporaryHost *)host;
 - (void)jrcBrowseFilesOn:(TemporaryHost *)host;
 - (void)jrcOpenInbox;
 - (void)jrcSelectionChanged;
@@ -482,6 +483,10 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     return host && _current == host && [_hosts containsObject:host];
 }
 
+- (void)openSuperScreen {
+    if ([self isSelected:_current]) [self.delegate jrcSuperScreen:_current];
+}
+
 - (void)chooseFile {
     if ([self isSelected:_current]) [self.delegate jrcSendFileTo:_current];
 }
@@ -577,6 +582,11 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
         UIStackView *actions = _stackActions ? JRColumn(@[mode, connect], 12) : JRRow(@[mode, connect], 16);
         if (!_stackActions) actions.distribution = UIStackViewDistributionFillEqually;
         [_body addArrangedSubview:actions];
+        UIButton *screen = JRWorkbenchButton(@"monitor", @"超级屏 · iPad 4:3", nil, NO, self, @selector(openSuperScreen));
+        screen.accessibilityIdentifier = @"workbenchSuperScreen";
+        screen.accessibilityHint = @"连接前请求电脑创建适配 iPad 的扩展桌面。";
+        screen.enabled = online;
+        [_body addArrangedSubview:screen];
         UIButton *send = JRWorkbenchButton(@"arrow-right", @"发送文件…", nil, NO, self, @selector(chooseFile));
         send.accessibilityIdentifier = @"workbenchSendFile";
         send.enabled = online && _current.pairState == PairStatePaired && _current.serverCert.length;

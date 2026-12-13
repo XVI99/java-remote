@@ -344,7 +344,8 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
                          channel:(JRCAccountReply *)channel timeout:(NSTimeInterval)timeout
                            error:(NSString **)message {
     BOOL file = [action isEqual:@"file"], hello = [action isEqual:@"hello"];
-    if (!JRCTailscale(address) || !(file || hello || [action isEqual:@"sync"] || [action isEqual:@"pair"]) ||
+    BOOL screen = [action isEqual:@"screen"];
+    if (!JRCTailscale(address) || !(file || hello || screen || [action isEqual:@"sync"] || [action isEqual:@"pair"]) ||
         (hello && ![body isEqual:[@"{}" dataUsingEncoding:NSUTF8StringEncoding]]) ||
         !body.length || body.length > JRCMaxBody + (file ? 1024 * 1024 : 0)) {
         *message = @"请求内容或设备地址无效。";
@@ -389,7 +390,8 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
             continue;
         }
         if (status != 200) {
-            *message = status == 403 && file ? @"电脑未授权传输，请检查配对和账号状态。" :
+            *message = status == 403 && screen ? @"请确认电脑已支持超级屏请求，并先连接一次此电脑。" :
+                       status == 403 && file ? @"电脑未授权传输，请检查配对和账号状态。" :
                        status == 403 ? @"验证失败，请确认两端账号和密码相同。" :
                        status == 404 || status == 405 ? @"请将两端 giantsRemote 更新到兼容版本。" :
                        @"Windows 设备暂时无法连接，请稍后重试。";
@@ -403,6 +405,11 @@ static NSURLSessionConfiguration *JRCAccountOptions(void) {
         if (hello) {
             if ([result isKindOfClass:NSDictionary.class] && ![result count]) return result;
             *message = @"设备发现回执无效。";
+            return nil;
+        }
+        if (screen) {
+            if ([result isKindOfClass:NSDictionary.class] && [result[@"status"] isKindOfClass:NSString.class]) return result;
+            *message = @"电脑返回的超级屏状态无效。";
             return nil;
         }
         if (file) {

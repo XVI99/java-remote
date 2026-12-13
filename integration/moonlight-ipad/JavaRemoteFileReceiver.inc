@@ -40,6 +40,7 @@ static BOOL JRFileMatches(NSDictionary *peer, NSData *pin, NSDictionary *row, NS
     JRFileGrant *_grant;
     NSString *_selection;
     NSDictionary *_stream;
+    BOOL _sessionShare, _shareStopped;
     NSData *_streamPin;
     NSUInteger _generation;
     double _nextHeartbeat, _nextFolderCheck;
@@ -167,6 +168,7 @@ static BOOL JRFileMatches(NSDictionary *peer, NSData *pin, NSDictionary *row, NS
     if (!_grant) return;
     [_grant revoke];
     _grant = nil;
+    _sessionShare = NO;
     _account.fileShare = nil;
     _nextHeartbeat = 0;
     _status = @"已停止共享文件夹。";
@@ -174,6 +176,7 @@ static BOOL JRFileMatches(NSDictionary *peer, NSData *pin, NSDictionary *row, NS
 }
 
 - (void)toggleShare {
+    _shareStopped = _grant != nil;
     if (_grant) {
         [self revokeShare];
     } else {
@@ -239,6 +242,8 @@ static BOOL JRFileMatches(NSDictionary *peer, NSData *pin, NSDictionary *row, NS
     ++_generation;
     [_heartbeat cancelAllOperations];
     _verifying = NO;
+    if (_sessionShare) [self revokeShare];
+    _shareStopped = NO;
     _stream = [peer copy];
     _streamPin = [pin copy];
     _nextHeartbeat = 0;
@@ -276,6 +281,14 @@ static BOOL JRFileMatches(NSDictionary *peer, NSData *pin, NSDictionary *row, NS
     if (!_folder || (JRFileToken(_folder.token) && JRFileNow() >= _nextFolderCheck))
         [self refreshFolder:nil change:NO];
     if (!_folder || !_account.fileInbox) return;
+    // The app-owned inbox is available only to the selected, pinned stream.
+    // Custom Files bookmarks never become implicit shares.
+    if (_stream && !_grant && !_shareStopped && [_folder.token isEqual:@"default"] &&
+        [_selection isEqual:_stream[@"id"]] && self.sharePeer &&
+        JRFileMatches(_stream,_streamPin,_hosts[_selection][@"peer"],_hosts[_selection][@"pin"])) {
+        [self toggleShare];
+        _sessionShare = _grant != nil;
+    }
     [self heartbeat];
     if (_grant && JRFileNow() - [_hosts[_grant.peer[@"id"]][@"seen"] doubleValue] >= 18) [self revokeShare];
     if (_current || _changing) return;

@@ -343,7 +343,8 @@ def apply(files, edit):
     UISwitch *_jrcTextSync;
     UILabel *_jrcClipInfo, *_jrcClipStatus;
     NSString *_jrcTextRevision, *_jrcTextScope;
-    NSInteger _jrcKnownLocal;
+    NSInteger _jrcKnownLocal, _jrcRemoteCopyLocal;
+    BOOL _jrcRemoteCopy;
     NSTimeInterval _jrcClipAfter;
     CFTimeInterval _jrcPasteUntil;
     NSInteger _jrcPasteLocal;
@@ -376,48 +377,203 @@ def apply(files, edit):
 - (void)jrcCancelPendingPaste;
 #endif''')
     view = 'Limelight/Input/StreamView.m'
-    edit(view, '    BOOL jrPenDown;', '    BOOL jrPenDown, jrConsumedPaste;')
-    edit(view, '    LiJavaRemoteCancelText();', '    LiJavaRemoteCancelText();\n    jrConsumedPaste = NO;')
-    cancel = """#if !TARGET_OS_TV
+    edit(view, '    BOOL jrPenDown;', """    BOOL jrPenDown;
+#if !TARGET_OS_TV
+    NSMutableDictionary<NSNumber *, UIPress *> *jrDeferredCommand;
+    NSMutableSet<NSNumber *> *jrClipboardKeys;
+    BOOL jrCommandUsed;
+#endif""")
+    edit(view, '    heldKeys = [NSMutableDictionary dictionary];', """    heldKeys = [NSMutableDictionary dictionary];
+#if !TARGET_OS_TV
+    jrDeferredCommand = [NSMutableDictionary dictionary];
+    jrClipboardKeys = [NSMutableSet set];
+#endif""")
+    edit(view, '    LiJavaRemoteCancelText();', """    LiJavaRemoteCancelText();
+#if !TARGET_OS_TV
+    [jrDeferredCommand removeAllObjects];
+    [jrClipboardKeys removeAllObjects];
+    jrCommandUsed = NO;
     if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
         [interactionDelegate jrcCancelPendingPaste];
-#endif"""
-    for signature in ('- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {',
-                      '- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {'):
-        edit(view, signature, signature + '\n' + cancel)
+#endif""")
+    for signature, action in (
+        ('- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {', 'if (!jrCommandUsed) [self jrcForwardCommand];'),
+        ('- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {', 'jrCommandUsed = YES;')):
+        edit(view, signature, signature + """
+#if !TARGET_OS_TV
+    """ + action + """
+    if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+        [interactionDelegate jrcCancelPendingPaste];
+#endif""")
+    # UIKit may deliver hardware shortcuts through either UIKeyCommand or
+    # pressesBegan:. Both paths share the same clipboard ordering and key pairs.
+    anchor = '- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {'
+    edit(view, anchor, """#if !TARGET_OS_TV
+- (void)jrcForwardCommand {
+    for (NSNumber *key in jrDeferredCommand) {
+        UIPress *press = jrDeferredCommand[key];
+        if ([KeyboardSupport sendKeyEventForPress:press down:YES]) heldKeys[key] = press;
+    }
+    [jrDeferredCommand removeAllObjects];
+}
+
+- (void)jrcTaskManager {
+    if (!self.userInteractionEnabled) return;
+    if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+        [interactionDelegate jrcCancelPendingPaste];
+    // Clear physical modifiers before the foreground switch; the host
+    // synthesizes and releases both around this one Escape event.
+    for (NSNumber *key in @[@(UIKeyboardHIDUsageKeyboardLeftControl), @(UIKeyboardHIDUsageKeyboardRightControl),
+                            @(UIKeyboardHIDUsageKeyboardLeftShift), @(UIKeyboardHIDUsageKeyboardRightShift)]) {
+        UIPress *held = heldKeys[key];
+        if (!held) continue;
+        [KeyboardSupport sendKeyEventForPress:held down:NO];
+        [heldKeys removeObjectForKey:key];
+        [jrClipboardKeys addObject:key];
+    }
+    LiSendKeyboardEvent(0x801B, KEY_ACTION_DOWN, MODIFIER_CTRL | MODIFIER_SHIFT);
+    LiSendKeyboardEvent(0x801B, KEY_ACTION_UP, 0);
+}
+
+- (void)jrcClipboardShortcut:(short)vk {
+    if (!self.userInteractionEnabled) return;
+    // Command can remain held from an earlier Windows shortcut. Release its
+    // Win event before C/X/V and defer forwarding it again until needed.
+    for (NSNumber *key in @[@(UIKeyboardHIDUsageKeyboardLeftGUI), @(UIKeyboardHIDUsageKeyboardRightGUI)]) {
+        UIPress *held = heldKeys[key];
+        if (held) {
+            [KeyboardSupport sendKeyEventForPress:held down:NO];
+            jrDeferredCommand[key] = held;
+            [heldKeys removeObjectForKey:key];
+        }
+    }
+    jrCommandUsed = YES;
+    if (vk == 0x56 && [interactionDelegate respondsToSelector:@selector(jrcPreparePaste)] &&
+        [interactionDelegate jrcPreparePaste]) return;
+    if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+        [interactionDelegate jrcCancelPendingPaste];
+    // The host synthesizes Ctrl only if no physical Ctrl is held.
+    int down = LiSendKeyboardEvent(0x8000 | vk, KEY_ACTION_DOWN, MODIFIER_CTRL);
+    int up = LiSendKeyboardEvent(0x8000 | vk, KEY_ACTION_UP, MODIFIER_CTRL);
+    if (!down && !up && vk != 0x56 && [interactionDelegate respondsToSelector:@selector(jrcDidSendCopy)])
+        [interactionDelegate jrcDidSendCopy];
+}
+#endif
+
+""" + anchor)
+    # A single event may contain both Command and a letter in either order.
+    anchor = '- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {\n    if (!self.userInteractionEnabled) return;'
+    edit(view, anchor, anchor + """
+#if !TARGET_OS_TV
+    if (@available(iOS 13.4, *)) {
+        for (UIPress *press in presses) {
+            UIKeyboardHIDUsage code = press.key.keyCode;
+            if (code == UIKeyboardHIDUsageKeyboardLeftGUI || code == UIKeyboardHIDUsageKeyboardRightGUI) {
+                if (!jrDeferredCommand.count) jrCommandUsed = NO;
+                jrDeferredCommand[@(code)] = press;
+            }
+        }
+    }
+#endif""")
     down = '            if ([KeyboardSupport sendKeyEventForPress:press down:YES]) {'
     edit(view, down, """#if !TARGET_OS_TV
-            BOOL v = press.key.keyCode == UIKeyboardHIDUsageKeyboardV;
-            UIKeyModifierFlags modifiers = press.key.modifierFlags &
-                (UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand);
-            if (v && (jrConsumedPaste || (modifiers == UIKeyModifierControl &&
-                [interactionDelegate respondsToSelector:@selector(jrcPreparePaste)] &&
-                [interactionDelegate jrcPreparePaste]))) {
-                jrConsumedPaste = YES;
+            UIKeyboardHIDUsage code = press.key.keyCode;
+            NSNumber *usage = @(code);
+            if (code == UIKeyboardHIDUsageKeyboardLeftGUI || code == UIKeyboardHIDUsageKeyboardRightGUI) {
+                // A standalone Command still taps Win. Wait for the next key
+                // before forwarding so Cmd+V cannot open Windows history.
                 handled = YES;
                 continue;
             }
+            UIKeyModifierFlags modifiers = press.key.modifierFlags &
+                (UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand);
+            if (jrDeferredCommand.count) modifiers |= UIKeyModifierCommand;
+            if (heldKeys[@(UIKeyboardHIDUsageKeyboardLeftControl)] ||
+                heldKeys[@(UIKeyboardHIDUsageKeyboardRightControl)]) modifiers |= UIKeyModifierControl;
+            if (heldKeys[@(UIKeyboardHIDUsageKeyboardLeftShift)] ||
+                heldKeys[@(UIKeyboardHIDUsageKeyboardRightShift)]) modifiers |= UIKeyModifierShift;
+            if (code == UIKeyboardHIDUsageKeyboardEscape &&
+                modifiers == (UIKeyModifierControl | UIKeyModifierShift)) {
+                if (![jrClipboardKeys containsObject:usage]) {
+                    [jrClipboardKeys addObject:usage];
+                    [self jrcTaskManager];
+                }
+                handled = YES;
+                continue;
+            }
+            if ((modifiers == UIKeyModifierControl || modifiers == UIKeyModifierCommand) &&
+                (code == UIKeyboardHIDUsageKeyboardC || code == UIKeyboardHIDUsageKeyboardX ||
+                 code == UIKeyboardHIDUsageKeyboardV)) {
+                if (![jrClipboardKeys containsObject:usage]) {
+                    [jrClipboardKeys addObject:usage];
+                    [self jrcClipboardShortcut:(short)(0x41 + code - UIKeyboardHIDUsageKeyboardA)];
+                }
+                handled = YES;
+                continue;
+            }
+            [self jrcForwardCommand];
             if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
                 [interactionDelegate jrcCancelPendingPaste];
 #endif
 """ + down)
     up = '            if ([KeyboardSupport sendKeyEventForPress:press down:NO]) {'
     edit(view, up, """#if !TARGET_OS_TV
-            if (jrConsumedPaste && press.key.keyCode == UIKeyboardHIDUsageKeyboardV) {
-                jrConsumedPaste = NO;
+            NSNumber *usage = @(press.key.keyCode);
+            if ([jrClipboardKeys containsObject:usage]) {
+                [jrClipboardKeys removeObject:usage];
+                handled = YES;
+                continue;
+            }
+            if (jrDeferredCommand[usage]) {
+                if (!jrCommandUsed) {
+                    [KeyboardSupport sendKeyEventForPress:jrDeferredCommand[usage] down:YES];
+                    [KeyboardSupport sendKeyEventForPress:press down:NO];
+                }
+                [jrDeferredCommand removeObjectForKey:usage];
                 handled = YES;
                 continue;
             }
 #endif
 """ + up)
-    edit(view, '                heldKeys[key] = press;', '''                heldKeys[key] = press;
+    anchor = '- (void)keyPressed:(UIKeyCommand *)cmd {'
+    edit(view, anchor, anchor + """
 #if !TARGET_OS_TV
-                if (press.key.keyCode == UIKeyboardHIDUsageKeyboardC &&
-                    modifiers == UIKeyModifierControl &&
-                    [interactionDelegate respondsToSelector:@selector(jrcDidSendCopy)]) {
-                    [interactionDelegate jrcDidSendCopy];
-                }
-#endif''')
+    if (!self.userInteractionEnabled) return;
+    UIKeyModifierFlags mods = cmd.modifierFlags & ~UIKeyModifierAlphaShift;
+    if (mods == (UIKeyModifierControl | UIKeyModifierShift) && [cmd.input isEqual:UIKeyInputEscape]) {
+        if (![jrClipboardKeys containsObject:@(UIKeyboardHIDUsageKeyboardEscape)]) [self jrcTaskManager];
+        return;
+    }
+    NSString *input = cmd.input.lowercaseString;
+    if ((mods == UIKeyModifierControl || mods == UIKeyModifierCommand) &&
+        [@[@"c", @"x", @"v"] containsObject:input]) {
+        short vk = (short)[input.uppercaseString characterAtIndex:0];
+        if (![jrClipboardKeys containsObject:@(UIKeyboardHIDUsageKeyboardA + vk - 0x41)])
+            [self jrcClipboardShortcut:vk];
+        return;
+    }
+    [self jrcForwardCommand];
+    if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+        [interactionDelegate jrcCancelPendingPaste];
+#endif""")
+    anchor = '    return commands;'
+    edit(view, anchor, """#if !TARGET_OS_TV
+    UIKeyCommand *taskManager = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape
+        modifierFlags:UIKeyModifierControl | UIKeyModifierShift action:@selector(keyPressed:)];
+    if (@available(iOS 15.0, *)) taskManager.wantsPriorityOverSystemBehavior = YES;
+    [commands addObject:taskManager];
+    for (NSString *letter in @[@"c", @"x", @"v"]) {
+        [commands addObject:[UIKeyCommand keyCommandWithInput:letter modifierFlags:UIKeyModifierCommand
+                                                      action:@selector(keyPressed:)]];
+    }
+    for (UIKeyCommand *command in commands) {
+        if ((command.modifierFlags == UIKeyModifierControl || command.modifierFlags == UIKeyModifierCommand) &&
+            [@[@"c", @"x", @"v"] containsObject:command.input]) {
+            if (@available(iOS 15.0, *)) command.wantsPriorityOverSystemBehavior = YES;
+        }
+    }
+#endif
+""" + anchor)
 
 
 def assets(files, source):

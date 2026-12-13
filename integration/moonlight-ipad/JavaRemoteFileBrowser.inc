@@ -50,7 +50,7 @@
         style:UIBarButtonItemStyleDone target:self action:@selector(applyChoice)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(suspend:)
         name:UIApplicationWillResignActiveNotification object:nil];
-    [self load:_path more:NO];
+    [self load:@"@resume" more:NO];
 }
 
 - (void)dealloc {
@@ -99,7 +99,7 @@
     action.title = _picked ? @"选择此目录" : _selection.count ?
         [NSString stringWithFormat:@"接收 (%lu)", (unsigned long)_selection.count] : @"接收";
     action.enabled = !_ended && !_channel && (_picked ? _loaded && _path.length > 3 : _selection.count > 0);
-    self.navigationItem.prompt = _channel ? @"正在验证电脑并读取信息…" : _message;
+    self.navigationItem.prompt = _channel ? @"正在读取远端目录…" : _message;
     [self.tableView reloadData];
 }
 
@@ -149,22 +149,28 @@
 }
 
 - (void)load:(NSString *)path more:(BOOL)more {
-    if (_ended || _channel || !path || (path.length && !JRFileWindowsPath(path))) return;
+    BOOL resume = !more && !_loaded && [path isEqual:@"@resume"];
+    if (_ended || _channel || !path || (!resume && path.length && !JRFileWindowsPath(path))) return;
     NSUInteger offset = more ? _entries.count : 0;
     __weak typeof(self) weakSelf = self;
     [self post:@{@"op":@"browse", @"path":path, @"offset":@(offset)} done:^(NSDictionary *reply, NSString *error) {
         typeof(self) owner = weakSelf;
         if (!owner) return;
-        if (!JRFileWindowsPage(reply, path, offset)) {
+        if (resume && [reply[@"reason"] isEqual:@"directory"]) {
+            [owner load:@"" more:NO];
+            return;
+        }
+        NSString *resolved = resume ? reply[@"path"] : path;
+        if (![resolved isKindOfClass:NSString.class] || !JRFileWindowsPage(reply, resolved, offset)) {
             owner->_message = error ?: @"无法读取目录，请检查电脑的文件访问权限。";
             return;
         }
         if (!more) [owner->_selection removeAllObjects];
-        owner->_path = path;
+        owner->_path = [resolved copy];
         owner->_loaded = YES;
         owner->_entries = more ? [owner->_entries arrayByAddingObjectsFromArray:reply[@"entries"]] : reply[@"entries"];
         owner->_more = [reply[@"more"] boolValue];
-        owner->_message = !owner->_entries.count ? @"此目录为空。" : owner->_picked && path.length == 3 ?
+        owner->_message = !owner->_entries.count ? @"此目录为空。" : owner->_picked && resolved.length == 3 ?
             @"请选择磁盘中的文件夹。" : nil;
         if (!more) [owner.tableView setContentOffset:CGPointZero animated:NO];
     }];

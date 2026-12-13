@@ -192,7 +192,28 @@
     __weak typeof(self) weakSelf = self;
     [_queue addOperationWithBlock:^{
         NSString *error = nil;
-        NSString *token = JRFileVerify(account, peer, pin, JRCSource(peer[@"address"]), YES, &error);
+        NSString *source = JRCSource(peer[@"address"]);
+        NSString *token = JRFileVerify(account, peer, pin, source, YES, &error);
+        // Resolve the destination before enabling Send. Legacy inbox-only peers
+        // still accept files, without an additional folder-selection step.
+        NSString *folder = nil;
+        BOOL browsable = token && JRFileDigest([account.fileChallenges objectForKey:peer[@"address"]]);
+        if (browsable) {
+            NSDictionary *proof = nil;
+            NSString *issue = nil;
+            if (JRFileVerifyDirect(account, peer, pin, source, YES, &proof, &issue)) {
+                NSDictionary *fields = @{@"op":@"browse", @"path":@"@resume", @"offset":@0,
+                                         @"sender":account.deviceID, @"target":peer[@"id"], @"source":source};
+                NSData *body = JRFileBody(JRFileAuthorizedHeader(fields,proof),nil);
+                JRFileChannel *channel = [JRFileChannel new];
+                channel.sourceAddress = source;
+                NSDictionary *page = body ? [account signedExchange:peer[@"address"] action:@"file" body:body
+                                                         channel:channel timeout:6 error:&issue] : nil;
+                [channel close];
+                NSString *path = page[@"path"];
+                if (JRFileWindowsPath(path) && path.length > 3 && JRFileWindowsPage(page,path,0)) folder = path;
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) owner = weakSelf;
             if (!owner || generation != owner->_generation) return;
@@ -210,6 +231,12 @@
             if (custom) [owner->_route insertSegmentWithTitle:@"自定义目录" atIndex:1 animated:NO];
             owner->_route.selectedSegmentIndex = missing ? UISegmentedControlNoSegment : custom ? 1 : 0;
             [owner selectInbox];
+            owner->_browse.hidden = !browsable;
+            if (folder) {
+                owner->_remoteDirectory = [folder copy];
+                owner->_route.selectedSegmentIndex = UISegmentedControlNoSegment;
+                owner->_destination.text = [NSString stringWithFormat:@"远端 · %@",folder];
+            }
             owner->_status.text = @"点发送即可传输。请保持应用在前台，接收电脑会自动保存文件。";
             [owner refreshActions];
         });
