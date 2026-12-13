@@ -115,18 +115,24 @@
         UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, _jrcPrivacyInfo.text);
         return;
     }
+    TemporarySettings *settings = [[DataManager new] getSettings];
+    CGSize size = JRStreamRaster(_jrcScreens, CGSizeMake(settings.width.intValue,settings.height.intValue), key);
+    [self jrcReplaceSession:[self jrcNextConfig:key raster:size]];
+}
+
+- (StreamConfiguration *)jrcNextConfig:(NSString *)key raster:(CGSize)size {
     StreamConfiguration *current = self.streamConfig;
     StreamConfiguration *next = [StreamConfiguration new];
     next.jrHostName = current.jrHostName;
     next.jrScreens = _jrcScreens;
     next.jrScreenKey = key;
-    next.host = current.host;
+    next.host = [current.host copy];
     next.httpsPort = current.httpsPort;
-    next.serverCert = current.serverCert;
+    next.serverCert = [current.serverCert copy];
     next.appID = current.appID;
     next.appName = current.appName;
     next.frameRate = current.frameRate;
-    next.bitRate = current.bitRate;
+    next.bitRate = _jrcBudgetKbps ?: current.bitRate;
     next.gamepadMask = current.gamepadMask;
     next.optimizeGameSettings = current.optimizeGameSettings;
     next.playAudioOnPC = current.playAudioOnPC;
@@ -135,10 +141,14 @@
     next.supportedVideoFormats = current.supportedVideoFormats;
     next.multiController = current.multiController;
     next.useFramePacing = current.useFramePacing;
-    TemporarySettings *settings = [[DataManager new] getSettings];
-    CGSize size = JRStreamRaster(_jrcScreens, CGSizeMake(settings.width.intValue,settings.height.intValue), key);
     next.width = (int)size.width;
     next.height = (int)size.height;
+    return next;
+}
+
+- (void)jrcReplaceSession:(StreamConfiguration *)next {
+    UINavigationController *nav = self.navigationController;
+    if (_jrcInactive || _jrcClosing || nav.topViewController != self || !next) return;
     // Recreate the input and decoder owners together. The next stream manager
     // generates fresh session keys and verifies the same paired certificate.
     [self jrcStopStreamControls];
@@ -146,13 +156,15 @@
     [self updatePreferredDisplayMode:NO];
     StreamFrameViewController *replacement = [StreamFrameViewController new];
     replacement.streamConfig = next;
+    if (next.jrRecovering) replacement->_jrcScreenID = [_jrcScreenID copy];
     NSMutableArray *controllers = [nav.viewControllers mutableCopy];
     controllers[controllers.count - 1] = replacement;
     [nav setViewControllers:controllers animated:NO];
 }
 
 - (void)jrcChooseDisplay:(UIView *)source {
-    if (self.presentedViewController || _jrcScreens.count < 2) return;
+    if (self.presentedViewController || _jrcScreens.count < 2 ||
+        _jrcLive.queued || _jrcLive.expecting || _jrcLive.host.pending) return;
     if (self.streamConfig.jrScreenKey.length && ![self jrcCanChangeStream]) {
         UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"暂时无法切换显示屏"
             message:@"切换需要重新建立视频连接，请先在控制中心确认隐私屏已关闭。" preferredStyle:UIAlertControllerStyleAlert];
@@ -214,112 +226,5 @@
         [self jrcPositionDesktop];
     }
     [_jrcDesktop startReport];
-    if (_jrcTextSync.on && !_jrcWatchOnly) [self jrcReadClipboard:YES];
-}
-
-- (void)jrcStopTextSync {
-    ++_jrcCopyToken;
-    _jrcTextScope = nil;
-    [_jrcTextClient close];
-    _jrcTextClient = nil;
-    _jrcCopying = NO;
-    _jrcTextRevision = nil;
-}
-
-- (void)jrcToggleTextSync {
-    [self jrcStopTextSync];
-    if (_jrcTextSync.on) [self jrcReadClipboard:YES];
-}
-
-- (void)jrcCopyRemoteText {
-    [self jrcStopTextSync];
-    [self jrcReadClipboard:NO];
-}
-
-- (void)jrcReadClipboard:(BOOL)automatic {
-    if (!_jrcReady || !_jrcLayoutReady || _jrcClosing || _jrcInactive || _jrcWatchOnly || _jrcCopying || !_jrcDesktop) return;
-    NSDictionary *report = _jrcDesktop.latestReport;
-    NSString *scope = report[@"textScope"], *latest = report[@"clipboardRevision"];
-    if (!report || (report[@"sessionAccess"] && !scope)) return;
-    if (scope != _jrcTextScope && ![scope isEqual:_jrcTextScope]) {
-        _jrcTextScope = scope;
-        _jrcTextRevision = latest;
-    }
-    if (automatic && latest && (!_jrcTextRevision || [latest isEqual:_jrcTextRevision])) {
-        _jrcTextRevision = latest;
-        return;
-    }
-    if (!_jrcTextClient) {
-        StreamConfiguration *config = self.streamConfig;
-        _jrcTextClient = [[JRDesktopClient alloc] initWithAddress:config.host httpsPort:config.httpsPort serverCert:config.serverCert];
-    }
-    if (!_jrcTextClient) return;
-    _jrcCopying = YES;
-    NSInteger before = UIPasteboard.generalPasteboard.changeCount;
-    JRDesktopClient *client = _jrcTextClient;
-    __weak typeof(self) weakSelf = self;
-    [client readTextSince:(automatic ? (_jrcTextRevision ?: @"") : nil) scope:scope completion:^(NSString *text, NSString *revision) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) owner = weakSelf;
-            if (!owner || client != owner->_jrcTextClient) return;
-            owner->_jrcCopying = NO;
-            if (!owner->_jrcReady || owner->_jrcClosing || owner->_jrcInactive || owner->_jrcWatchOnly) return;
-            NSDictionary *current = owner->_jrcDesktop.latestReport;
-            if (!current || (scope && ![current[@"textScope"] isEqual:scope]) ||
-                (!scope && current[@"sessionAccess"])) return;
-            if (automatic && !owner->_jrcTextSync.on) return;
-            if (revision.length) owner->_jrcTextRevision = revision;
-            BOOL copied = text != nil && UIPasteboard.generalPasteboard.changeCount == before;
-            if (copied) {
-                [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text": text}]
-                    options:@{UIPasteboardOptionLocalOnly: @YES}];
-            }
-            if (automatic) return;
-            NSString *status = copied ? @"已复制到 iPad" : @"未复制，请重试";
-            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, status);
-            if (!owner->_jrcPanel.hidden) {
-                UIButton *button = owner->_jrcCopy;
-                NSString *original = @"复制远端文本";
-                [button setTitle:status forState:UIControlStateNormal];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1600 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                    [button setTitle:original forState:UIControlStateNormal];
-                });
-            }
-        });
-    }];
-}
-
-// A forwarded Ctrl+C and the Windows application's clipboard update are
-// asynchronous. Only a newer revision may replace the iPad's local clipboard.
-- (void)jrcAwaitCopy:(NSUInteger)token previous:(NSString *)previous scope:(NSString *)scope
-               local:(NSInteger)local deadline:(CFTimeInterval)deadline {
-    if (token != _jrcCopyToken || !_jrcReady || _jrcClosing || _jrcInactive || _jrcWatchOnly ||
-        !_streamView.userInteractionEnabled || UIPasteboard.generalPasteboard.changeCount != local ||
-        CACurrentMediaTime() >= deadline) return;
-    NSDictionary *report = _jrcDesktop.latestReport;
-    if (![report[@"textScope"] isEqual:scope]) return;
-    NSString *latest = report[@"clipboardRevision"];
-    if (latest && ![latest isEqual:previous]) {
-        [self jrcCopyRemoteText];
-        return;
-    }
-    [_jrcDesktop startReport];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        [weakSelf jrcAwaitCopy:token previous:previous scope:scope local:local deadline:deadline];
-    });
-}
-
-- (void)jrcDidSendCopy {
-    if (!_jrcReady || _jrcWatchOnly || _jrcClosing || _jrcInactive) return;
-    NSDictionary *report = _jrcDesktop.latestReport;
-    NSString *previous = report[@"clipboardRevision"], *scope = report[@"textScope"];
-    // Older hosts have no revision-only endpoint. Explicit copy and the
-    // opt-in text synchronizer remain available there.
-    if (!previous || !scope) return;
-    [self jrcStopTextSync];
-    _jrcTextRevision = previous;
-    _jrcTextScope = scope;
-    [self jrcAwaitCopy:_jrcCopyToken previous:previous scope:scope
-                 local:UIPasteboard.generalPasteboard.changeCount deadline:CACurrentMediaTime() + 2.5];
+    [self jrcRefreshClipboard];
 }

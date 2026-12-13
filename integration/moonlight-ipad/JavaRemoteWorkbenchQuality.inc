@@ -1,22 +1,11 @@
 #include "../Stream/JavaRemoteQuality.h"
+#include "JavaRemoteQualityControls.h"
 
 // Keep the requested FPS in preferences. The streaming pipeline caps it at the
 // display refresh rate, and the suggested starting rate uses the same ceiling.
-static NSArray<NSNumber *> *JRHeights(void) { return @[@720, @1080, @1440]; }
-static NSArray<NSNumber *> *JRFrameRates(void) { return @[@30, @60, @90, @120, @144]; }
-
 static double JRStartingMbps(NSInteger height, NSInteger fps) {
     const int actualFPS = (int)MIN(fps, UIScreen.mainScreen.maximumFramesPerSecond);
     return JRStartingKbps((int)height, actualFPS, 0, 0) / 1000.0;
-}
-
-static UISegmentedControl *JRSegments(NSString *label, NSArray<NSString *> *titles, NSInteger selected) {
-    UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:titles];
-    control.selectedSegmentIndex = selected >= 0 && selected < (NSInteger)titles.count ? selected : UISegmentedControlNoSegment;
-    control.accessibilityLabel = label;
-    [control.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES;
-    [control setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    return control;
 }
 
 @interface JRQualityController : UIViewController

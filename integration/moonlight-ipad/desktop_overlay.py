@@ -77,21 +77,58 @@ void LiJavaRemoteCancelText(void) {
          'while (' + live + ' && !PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit())')
     edit(key, 'if (!sendInputPacket(&splitPacket, i + 1 < totalLength))',
          'if (!sendInputPacket(&splitPacket, i + codePointLength < totalLength))')
+    # The pinned queue's packetCountFecRecovered/Failed fields are never
+    # updated. Count packets rebuilt and frames dropped at their actual sites.
+    key = f'{repo}/src/RtpVideoQueue.c'
+    files[f'{repo}/src/JavaRemoteLink.h'] = (HERE / 'JavaRemoteLink.h').read_text(encoding='utf-8')
+    files[key] = git(source / repo, 'show', 'HEAD:src/RtpVideoQueue.c').replace('\r\n', '\n')
+    anchor = 'void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {'
+    edit(key, anchor, """#include "JavaRemoteLink.h"
+static JRLinkCounters jrcLink;
+void LiJavaRemoteGetLinkStats(uint32_t *video, uint32_t *recovered, uint32_t *failed) {
+    JRLinkSnapshot(&jrcLink, video, recovered, failed);
+}
+
+""" + anchor + '\n    JRLinkReset(&jrcLink);')
+    anchor = '        queue->stats.packetCountVideo += queue->bufferDataPackets;'
+    edit(key, anchor, anchor + '\n        JRLinkBlock(&jrcLink, queue->bufferDataPackets);')
+    anchor = '            // Report the final status of the FEC queue before dropping this frame'
+    if files[key].count(anchor) != 2:
+        raise ValueError('Expected two unrecoverable FEC frame paths')
+    files[key] = files[key].replace(anchor, anchor + '\n            JRLinkFailed(&jrcLink);')
+    anchor = '        if (reconstructFrame(queue) == 0) {'
+    edit(key, anchor, anchor + '\n            JRLinkRecovered(&jrcLink, queue->bufferDataPackets, queue->receivedDataPackets);')
     key = f'{repo}/src/ControlStream.c'
     files[key] = git(source / repo, 'show', 'HEAD:src/ControlStream.c').replace('\r\n', '\n')
-    edit(key, 'static int lastIntervalLossPercentage;', '''static int lastIntervalLossPercentage;
+    edit(key, '#define CONN_STATUS_SAMPLE_PERIOD 3000', '''#define CONN_STATUS_SAMPLE_PERIOD 3000
 #include <stdatomic.h>
-static atomic_uint jrcLossReport;
+// Publish the monotonic millisecond stamp and the report as one atomic snapshot.
+static atomic_ullong jrcLossReport;
+static uint32_t jrcIntervalBase;
 uint32_t LiJavaRemoteLossReport(void) {
-    return atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+    const uint64_t snapshot = atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+    const uint32_t age = (uint32_t)PltGetMillis() - (uint32_t)(snapshot >> 32);
+    return age < 2u * CONN_STATUS_SAMPLE_PERIOD ? (uint32_t)snapshot : 0;
 }''')
     edit(key, '    lastIntervalLossPercentage = 0;', '''    lastIntervalLossPercentage = 0;
+    jrcIntervalBase = 0;
     atomic_store_explicit(&jrcLossReport, 0, memory_order_relaxed);''')
-    edit(key, '            lastIntervalLossPercentage = frameLossPercent;', '''            lastIntervalLossPercentage = frameLossPercent;
-            if (intervalTotalFrameCount >= 10 && frameLossPercent >= 0 && frameLossPercent <= 100) {
-                uint32_t sequence = (LiJavaRemoteLossReport() >> 8) + 1;
-                atomic_store_explicit(&jrcLossReport, (sequence << 8) | (uint32_t)frameLossPercent, memory_order_relaxed);
-            }''')
+    edit(key, '        intervalStartTimeMs = now;', '''
+        // Upstream counts the frame index jump after a pause in the next interval.
+        // Keep its status callbacks untouched but exclude the gap for rate control.
+        const uint32_t sampledFrames = lastSeenFrame - jrcIntervalBase;
+        if (intervalTotalFrameCount != 0 && sampledFrames >= 10 &&
+            intervalGoodFrameCount >= 0 && (uint32_t)intervalGoodFrameCount <= sampledFrames &&
+            now - intervalStartTimeMs <= 2u * CONN_STATUS_SAMPLE_PERIOD) {
+            const uint32_t loss = 100u - (uint32_t)((uint64_t)intervalGoodFrameCount * 100u / sampledFrames);
+            // Retain the sequence across expired intervals. Zero means no report.
+            const uint32_t previous = (uint32_t)atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+            const uint32_t next = (previous & 0xffffff00u) + 0x100u;
+            const uint32_t report = (next ? next : 0x100u) | loss;
+            atomic_store_explicit(&jrcLossReport, (now << 32) | report, memory_order_relaxed);
+        }
+        jrcIntervalBase = now - intervalStartTimeMs > 2u * CONN_STATUS_SAMPLE_PERIOD ? frameIndex - 1u : lastSeenFrame;
+        intervalStartTimeMs = now;''')
     anchor = '// Called by the input stream to send a packet for Gen 5+ servers'
     edit(key, anchor, '''int LiJavaRemoteRateSupported(void) {
     return IS_SUNSHINE() && encryptedControlStream && (SunshineFeatureFlags & 0x08000000u) &&
@@ -106,8 +143,12 @@ int LiSendJavaRemoteMode(int control) {
                                 ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
 }
 
+int LiJavaRemoteMinimumRate(void) {
+    return LiJavaRemoteRateSupported() && (SunshineFeatureFlags & 0x02000000u) ? 100 : 200;
+}
+
 int LiSendJavaRemoteRate(uint16_t permille) {
-    if (!LiJavaRemoteRateSupported() || permille < 200 || permille > 1000) return LI_ERR_UNSUPPORTED;
+    if (!LiJavaRemoteRateSupported() || permille < LiJavaRemoteMinimumRate() || permille > 1000) return LI_ERR_UNSUPPORTED;
     const uint8_t request[] = { (uint8_t)(permille >> 8), (uint8_t)permille };
     return sendMessageAndForget(0x4a73, sizeof(request), request, CTRL_CHANNEL_GENERIC,
                                 ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
@@ -128,7 +169,11 @@ int LiSendJavaRemotePrivacyRequest(int enabled) {
 def apply(files, edit):
     settings(edit)
     root = 'Limelight/ViewControllers'
-    for part in ('JavaRemoteDesktop.h', 'JavaRemoteDesktop.inc'):
+    for part in ('JavaRemoteDesktop.h', 'JavaRemoteDesktop.inc', 'JavaRemoteLiveFormat.h',
+                 'JavaRemoteLiveFormat.inc', 'JavaRemoteQualityControls.h', 'JavaRemoteClipboardWire.h',
+                 'JavaRemoteTransferPacing.h',
+                 'JavaRemoteClipboard.h', 'JavaRemoteClipboardMedia.h', 'JavaRemoteClipboard.inc',
+                 'JavaRemoteRecovery.h', 'JavaRemoteRecovery.inc'):
         files[f'{root}/{part}'] = (HERE / part).read_text(encoding='utf-8')
     controls = f'{root}/JavaRemoteStreamControls.inc'
     edit(controls, '    [super viewDidLayoutSubviews];', '    [super viewDidLayoutSubviews];\n    if (_jrcReady && !CGSizeEqualToSize(_jrcLastSize, _scrollView.bounds.size)) [self jrcPositionDesktop];')
@@ -153,7 +198,11 @@ def apply(files, edit):
     edit('Limelight/Stream/StreamConfiguration.h', '@property NSString* host;', '''@property NSString* host;
 @property (nonatomic, copy) NSArray *jrScreens;
 @property (nonatomic, copy) NSString *jrScreenKey;
-@property (nonatomic, copy) NSString *jrHostName;''')
+@property (nonatomic, copy) NSString *jrHostName;
+@property (nonatomic) BOOL jrRecovering;
+@property (nonatomic) BOOL jrResumeWatchOnly;
+@property (nonatomic) BOOL jrResumeAutomatic;
+@property (nonatomic) int jrResumeRate;''')
     edit('Limelight/Network/HttpManager.m', '    // This blocks while the app is launching',
          """#if !TARGET_OS_TV
     if (config.jrScreenKey.length) {
@@ -170,6 +219,54 @@ def apply(files, edit):
     }}
 #endif
 """ + selected)
+    # An automatic recovery must never retry a rejected certificate over
+    # HTTP or silently switch to a different app on the paired computer.
+    manager = 'Limelight/Stream/StreamManager.m'
+    edit(manager, '#import "ServerInfoResponse.h"', '#import "ServerInfoResponse.h"\n#import "AppListResponse.h"\n#import "TemporaryApp.h"')
+    edit(manager, '#import "HttpManager.h"', '#import "HttpManager.h"\n#if !TARGET_OS_TV\n#include "../ViewControllers/JavaRemoteDesktop.h"\n#endif')
+    # Reuse the pinned no-redirect transport for the entire recovery handshake.
+    edit(manager, '    HttpManager* hMan = [[HttpManager alloc] initWithAddress:_config.host httpsPort:_config.httpsPort',
+         """#if !TARGET_OS_TV
+    if (_config.jrRecovering) {
+        JRDesktopClient *client = [[JRDesktopClient alloc] initWithAddress:_config.host
+            httpsPort:_config.httpsPort serverCert:_config.serverCert];
+        [self jrcStartWithManager:client];
+        [client close];
+        return;
+    }
+#endif
+    HttpManager* hMan = [[HttpManager alloc] initWithAddress:_config.host httpsPort:_config.httpsPort""")
+    edit(manager, '    ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];', """
+    [self jrcStartWithManager:hMan];
+}
+
+- (void)jrcStartWithManager:(HttpManager *)hMan {
+    if (self.cancelled) return;
+    ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];""")
+    edit(manager, '    // resumeApp and launchApp handle calling launchFailed', """#if !TARGET_OS_TV
+    if (_config.jrRecovering) {
+        BOOL idle = [(JRDesktopClient *)hMan confirmIdleScreens:_config.jrScreens];
+        if (self.cancelled) return;
+        if (!idle) {
+            [_callbacks launchFailed:@"原主机不再空闲或显示屏已变化，请从工作台重新连接。"];
+            return;
+        }
+    }
+#endif
+    // resumeApp and launchApp handle calling launchFailed""")
+    request = """    [hMan executeRequestSynchronously:[HttpRequest requestForResponse:serverInfoResp withUrlRequest:[hMan newServerInfoRequest:false]
+                                       fallbackError:401 fallbackRequest:[hMan newHttpServerInfoRequest]]];"""
+    edit(manager, request, """#if !TARGET_OS_TV
+    if (_config.jrRecovering) {
+        NSURLRequest *info = _config.serverCert.length && _config.httpsPort ? [hMan newServerInfoRequest:true] : nil;
+        if (![info.URL.scheme isEqual:@"https"]) {
+            [_callbacks launchFailed:@"无法验证原主机，请从工作台重新连接。"];
+            return;
+        }
+        [hMan executeRequestSynchronously:[HttpRequest requestForResponse:serverInfoResp withUrlRequest:info]];
+    } else
+#endif
+""" + request)
     # Account-based discovery does not populate the Moonlight codec flags.
     # Reuse the serverinfo already fetched by StreamManager before starting RTSP.
     info = '    // Only perform this check on GFE (as indicated by MJOLNIR in state value)'
@@ -178,6 +275,25 @@ def apply(files, edit):
     edit('Limelight/Stream/StreamManager.m', '#import "StreamManager.h"',
          '#import "StreamManager.h"\n#include "JavaRemoteQuality.h"')
     edit('Limelight/Stream/StreamManager.m', info, """#if !TARGET_OS_TV
+    if (_config.jrRecovering) {
+        AppListResponse *apps = [AppListResponse new];
+        NSURLRequest *request = [hMan newAppListRequest];
+        if ([request.URL.scheme isEqual:@"https"]) {
+            [hMan executeRequestSynchronously:[HttpRequest requestForResponse:apps withUrlRequest:request]];
+        }
+        if (self.cancelled) return;
+        BOOL same = NO;
+        if ([apps isStatusOk]) {
+            for (TemporaryApp *app in [apps getAppList]) {
+                if (app.name.length && [app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame &&
+                    [app.id isEqualToString:_config.appID]) { same = YES; break; }
+            }
+        }
+        if (!same) {
+            [_callbacks launchFailed:@"原桌面应用已变化，请从工作台重新连接。"];
+            return;
+        }
+    }
     _config.serverCodecModeSupport = [[serverInfoResp getStringTag:@"ServerCodecModeSupport"] intValue];
     if ((_config.width > 4096 || _config.height > 4096) && !(_config.serverCodecModeSupport & 0x100)) {
         double factor = 4096.0 / MAX(_config.width, _config.height);
@@ -185,7 +301,7 @@ def apply(files, edit):
         _config.height = 2 * (int)(_config.height * factor / 2);
     }
     NSUserDefaults *jrDefaults = NSUserDefaults.standardUserDefaults;
-    if ([jrDefaults boolForKey:@"JRAutoBitrate"]) {
+    if (!_config.jrRecovering && [jrDefaults boolForKey:@"JRAutoBitrate"]) {
         _config.bitRate = JRStartingKbps((int)[jrDefaults integerForKey:@"JRResolutionHeight"],
                                          _config.frameRate, _config.width, _config.height);
     }
@@ -204,22 +320,38 @@ def apply(files, edit):
         _streamConfig.height = (int)raster.height;
     }
 #endif''')
-    edit(stream, '#include "JavaRemoteStreamRate.inc"', '#include "JavaRemoteDesktop.h"\n#include "JavaRemoteStreamRate.inc"')
+    edit(stream, '#include "JavaRemoteStreamRate.inc"', '#include "JavaRemoteDesktop.h"\n#include "JavaRemoteQualityControls.h"\n#include "JavaRemoteRecovery.h"\n#include "../Stream/JavaRemoteQuality.h"\n#include "JavaRemoteStreamRate.inc"')
     edit(stream, '    BOOL _jrcRequestOn;', '''    BOOL _jrcRequestOn;
-    JRDesktopClient *_jrcDesktop;
+    JRDesktopClient *_jrcDesktop, *_jrcRecoveryClient;
+    BOOL _jrcPrivacyClear;
+    UIAlertController *_jrcRecoveryAlert;
+    JRLiveFormat _jrcLive;
+    int _jrcBudgetKbps;
+    uint32_t _jrcVideoPackets, _jrcFecRecovered, _jrcFecFailed;
+    CFTimeInterval _jrcLinkAt;
+    UISegmentedControl *_jrcLiveResolution, *_jrcLiveFPS;
+    UILabel *_jrcLiveHint;
+    NSString *_jrcLiveNotice, *_jrcCodec;
+    BOOL _jrcLiveScheduled, _jrcLivePosting;
     UIView *_jrcViewport;
     UIButton *_jrcLayoutRetry;
     BOOL _jrcLayoutReady;
     NSArray *_jrcScreens;
     NSString *_jrcScreenID;
     CGSize _jrcLastSize;
-    BOOL _jrcCopying;
+    BOOL _jrcCopying, _jrcClipV2, _jrcPasteBlocked;
     UISwitch *_jrcTextSync;
+    UILabel *_jrcClipInfo, *_jrcClipStatus;
     NSString *_jrcTextRevision, *_jrcTextScope;
+    NSInteger _jrcKnownLocal;
+    NSTimeInterval _jrcClipAfter;
+    CFTimeInterval _jrcPasteUntil;
+    NSInteger _jrcPasteLocal;
+    NSProgress *_jrcClipRead;
     NSUInteger _jrcCopyToken;
     CFTimeInterval _jrcModeSent;
     JRDesktopClient *_jrcTextClient;''')
-    edit(stream, '#include "JavaRemoteStreamControls.inc"', '#include "JavaRemoteDesktop.inc"\n#include "JavaRemoteStreamControls.inc"')
+    edit(stream, '#include "JavaRemoteStreamControls.inc"', '#include "JavaRemoteDesktop.inc"\n#include "JavaRemoteRecovery.inc"\n#include "JavaRemoteClipboard.inc"\n#include "JavaRemoteLiveFormat.inc"\n#include "JavaRemoteStreamControls.inc"')
     edit(stream, '        [_scrollView addSubview:_streamView];', '''#if TARGET_OS_TV
         [_scrollView addSubview:_streamView];
 #else
@@ -240,11 +372,48 @@ def apply(files, edit):
 #if !TARGET_OS_TV
 @optional
 - (void)jrcDidSendCopy;
+- (BOOL)jrcPreparePaste;
+- (void)jrcCancelPendingPaste;
 #endif''')
-    edit('Limelight/Input/StreamView.m', '                heldKeys[key] = press;', '''                heldKeys[key] = press;
+    view = 'Limelight/Input/StreamView.m'
+    edit(view, '    BOOL jrPenDown;', '    BOOL jrPenDown, jrConsumedPaste;')
+    edit(view, '    LiJavaRemoteCancelText();', '    LiJavaRemoteCancelText();\n    jrConsumedPaste = NO;')
+    cancel = """#if !TARGET_OS_TV
+    if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+        [interactionDelegate jrcCancelPendingPaste];
+#endif"""
+    for signature in ('- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {',
+                      '- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {'):
+        edit(view, signature, signature + '\n' + cancel)
+    down = '            if ([KeyboardSupport sendKeyEventForPress:press down:YES]) {'
+    edit(view, down, """#if !TARGET_OS_TV
+            BOOL v = press.key.keyCode == UIKeyboardHIDUsageKeyboardV;
+            UIKeyModifierFlags modifiers = press.key.modifierFlags &
+                (UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand);
+            if (v && (jrConsumedPaste || (modifiers == UIKeyModifierControl &&
+                [interactionDelegate respondsToSelector:@selector(jrcPreparePaste)] &&
+                [interactionDelegate jrcPreparePaste]))) {
+                jrConsumedPaste = YES;
+                handled = YES;
+                continue;
+            }
+            if ([interactionDelegate respondsToSelector:@selector(jrcCancelPendingPaste)])
+                [interactionDelegate jrcCancelPendingPaste];
+#endif
+""" + down)
+    up = '            if ([KeyboardSupport sendKeyEventForPress:press down:NO]) {'
+    edit(view, up, """#if !TARGET_OS_TV
+            if (jrConsumedPaste && press.key.keyCode == UIKeyboardHIDUsageKeyboardV) {
+                jrConsumedPaste = NO;
+                handled = YES;
+                continue;
+            }
+#endif
+""" + up)
+    edit(view, '                heldKeys[key] = press;', '''                heldKeys[key] = press;
 #if !TARGET_OS_TV
                 if (press.key.keyCode == UIKeyboardHIDUsageKeyboardC &&
-                    (press.key.modifierFlags & UIKeyModifierControl) &&
+                    modifiers == UIKeyModifierControl &&
                     [interactionDelegate respondsToSelector:@selector(jrcDidSendCopy)]) {
                     [interactionDelegate jrcDidSendCopy];
                 }

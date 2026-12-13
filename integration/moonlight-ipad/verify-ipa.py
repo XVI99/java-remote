@@ -52,6 +52,12 @@ def verify(path):
         check(platforms == [2], 'Mach-O is not built for iOS devices')
         for marker in (b'JRWorkbenchView', b'JRDesktopClient', b'JRAutoBitrate', b'jrcChooseDisplay:', b'jrcReplaceDisplay:', b'jrScreenKey',
                        b'jrcStartStreamControls', b'jrcCopyRemoteText', b'jrcToggleTextSync', b'jrcTogglePrivacy', b'submitSignIn',
+                       b'jrcChooseLiveFormat:', b'jrcApplyWidth:height:fps:', b'requestFormat:host:autoKbps:completion:',
+                       b'JRFileUpload', b'JRFileSheet', b'jrcSendFileTo:', b'confirmSend', b'confirmPairing',
+                       b'JRFileReceiver', b'JRFileDownload', b'JRFileInboxSheet', b'JRFileFolder', b'jrcOpenInbox',
+                       b'JRFileBrowser', b'JRFileGrant', b'jrcBrowseFilesOn:', b'toggleShare', b'browseRemote',
+                       b'fileChallenge', b'controlPem', b'controlProof',
+                       b'jrcTryRecovery:', b'jrcPreparePaste', b'JRClipTransfer', b'jrcExchangeClipboard:automatic:', b'advanceClipboard:valid:pace:completion:',
                        b'jrcSendSessionMode', b'jrcAwaitCopy:previous:scope:local:deadline:', b'readTextSince:scope:completion:'):
             check(marker in binary, f'missing native implementation {marker!r}')
         print(f"Verified iPadOS {meta['MinimumOSVersion']}+, arm64, {meta['CFBundleIdentifier']}")

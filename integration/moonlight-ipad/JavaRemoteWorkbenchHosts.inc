@@ -10,6 +10,62 @@
     }
     [_jrcWorkbench showHosts:[[self jrcAccountHosts] sortedArrayUsingSelector:@selector(compareName:)]
                      account:[self jrcAccountName] status:[self jrcAccountStatus]];
+    [_jrcWorkbench showInboxStatus:_jrcReceiver.status];
+    [self jrcSelectionChanged];
+}
+
+- (void)jrcSelectionChanged {
+    [_jrcFileSheet checkSelection];
+    [_jrcReceiver focus:[_jrcWorkbench currentIdentifier]];
+}
+
+- (void)jrcOpenInbox {
+    if (!_jrcAccount || _jrcSigningOut || _background || _selectedHost || !_jrcReceiver ||
+        self.presentedViewController || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    JRFileInboxSheet *inbox = [[JRFileInboxSheet alloc] initWithReceiver:_jrcReceiver];
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:inbox];
+    sheet.modalPresentationStyle = UIModalPresentationFormSheet;
+    sheet.preferredContentSize = CGSizeMake(520, 620);
+    [self presentViewController:sheet animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+}
+
+- (void)jrcSendFileTo:(TemporaryHost *)host { [self jrcFilePanel:host browsing:NO]; }
+- (void)jrcBrowseFilesOn:(TemporaryHost *)host { [self jrcFilePanel:host browsing:YES]; }
+
+- (void)jrcFilePanel:(TemporaryHost *)host browsing:(BOOL)browsing {
+    JRCAccount *account = _jrcAccount;
+    if (!account || _background || _jrcSigningOut || _selectedHost || self.presentedViewController ||
+        ![_jrcWorkbench isSelected:host] || host.state != StateOnline || host.pairState != PairStatePaired ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    NSDictionary *peer = [_jrcRows[host.uuid] copy];
+    NSData *pin = [_jrcPins[host.uuid] copy];
+    if (!pin.length || ![pin isEqual:host.serverCert] || ![JRCDigest(pin) isEqual:peer[@"certificate"]] ||
+        ![peer[@"id"] isEqual:host.uuid] || [peer[@"removed"] boolValue]) return;
+    UIViewController<JRFilePanel> *settings;
+    if (browsing) {
+        JRFileBrowser *browser = [[JRFileBrowser alloc] initWithAccount:account peer:peer pin:pin];
+        browser.localPath = _jrcReceiver.folder.localPath;
+        settings = browser;
+    } else {
+        settings = [[JRFileSheet alloc] initWithAccount:account peer:peer pin:pin];
+    }
+    __weak typeof(self) weakSelf = self;
+    settings.isCurrent = ^BOOL {
+        typeof(self) owner = weakSelf;
+        if (!owner || owner->_jrcAccount != account || owner->_jrcSigningOut || owner->_selectedHost ||
+            ![owner->_jrcWorkbench isSelected:host] || owner->_jrcHosts[peer[@"id"]] != host ||
+            ![owner->_jrcPins[peer[@"id"]] isEqual:pin] || ![host.serverCert isEqual:pin]) return NO;
+        NSDictionary *current = owner->_jrcRows[peer[@"id"]];
+        for (NSString *key in @[@"id", @"name", @"certificate", @"address", @"port"])
+            if (![current[key] isEqual:peer[key]]) return NO;
+        return ![current[@"removed"] boolValue];
+    };
+    _jrcFileSheet = settings;
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:settings];
+    sheet.modalPresentationStyle = UIModalPresentationFormSheet;
+    sheet.modalInPresentation = YES;
+    sheet.preferredContentSize = CGSizeMake(560, 664);
+    [self presentViewController:sheet animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
 }
 
 - (void)jrcShowQuality {
@@ -75,6 +131,7 @@
                 }
                 desktop.host = host;
                 [self prepareToStreamApp:desktop];
+                [self->_jrcReceiver stream:self->_jrcRows[host.uuid] pin:certificate];
                 [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
             }];
         });

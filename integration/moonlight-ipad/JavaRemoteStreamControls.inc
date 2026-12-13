@@ -5,6 +5,7 @@
         _jrcPanel.hidden && !self.presentedViewController &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     if (!enable) {
+        [self jrcCancelPendingPaste];
         [_streamView jrcSuspendInput];
         return;
     }
@@ -30,6 +31,10 @@
     _jrcReady = YES;
     _jrcHandle.accessibilityLabel = @"控制中心";
     _jrcRateSupported = LiJavaRemoteRateSupported() != 0;
+    _jrcRate.minimum = LiJavaRemoteMinimumRate();
+    if (_jrcRate.automatic && self.streamConfig.jrRecovering)
+        _jrcRate.target = MAX(_jrcRate.minimum, MIN(1000, self.streamConfig.jrResumeRate));
+    [self jrcSetBudget:self.streamConfig.bitRate];
     [self jrcBeginDesktop];
     if (!_jrcLayoutReady) [self jrcSendSessionMode];
     [self jrcSyncStreamInput];
@@ -57,6 +62,7 @@
 - (void)jrcStopStreamControls {
     if (_jrcClosing) return;
     _jrcClosing = YES;
+    [self jrcStopRecovery];
     [self jrcSuspendStreamControls];
 }
 
@@ -208,7 +214,13 @@
 
 - (void)jrcPasteLocal {
     if (!_jrcReady || !_jrcLayoutReady || _jrcWatchOnly || _jrcInactive || _jrcClosing) return;
-    // Read only in direct response to the explicit paste action.
+    NSDictionary *report = _jrcDesktop.latestReport;
+    if (!report || (report[@"sessionAccess"] && !JRClipGrant(report)) || _jrcCopying) return;
+    if (JRClipV2(report)) {
+        [self jrcExchangeClipboard:YES automatic:NO];
+        return;
+    }
+    // Legacy host: read only in direct response to the explicit paste action.
     NSString *text = UIPasteboard.generalPasteboard.string;
     if (!_jrcReady || !_jrcLayoutReady || _jrcWatchOnly || _jrcInactive || _jrcClosing) return;
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
@@ -233,11 +245,28 @@
     if (_jrcReady && !_jrcClosing && !_jrcInactive) [self jrcChooseDisplay:source];
 }
 
+// The host applies a new budget atomically with the new encoder. Preserve the
+// current congestion-control percentage, including any active network backoff.
+- (void)jrcSetBudget:(int)kbps {
+    if (kbps <= 0 || _jrcBudgetKbps == kbps) return;
+    if (_jrcBudgetKbps && !_jrcRate.automatic)
+        _jrcRate.target = JRManualPermille(_jrcBitrate.value, kbps);
+    _jrcBudgetKbps = kbps;
+    float maximum = kbps / 1000.0;
+    _jrcBitrate.minimumValue = 0;
+    _jrcBitrate.maximumValue = maximum;
+    _jrcBitrate.minimumValue = MIN(maximum, MAX(1, ceil(kbps / 500.0) / 10));
+    _jrcBitrate.value = kbps * _jrcRate.target / 1000000.0;
+}
+
 - (void)jrcToggleAutomatic {
-    if (_jrcAuto.on) JRUseAutomaticRate(&_jrcRate, LiJavaRemoteLossReport());
-    else {
+    if (!_jrcReady || !_jrcRateSupported) return;
+    if (_jrcAuto.on) {
+        JRUseAutomaticRate(&_jrcRate, LiJavaRemoteLossReport());
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"JRAutoBitrate"];
+    } else {
         _jrcRate.automatic = false;
-        _jrcBitrate.value = self.streamConfig.bitRate * _jrcRate.target / 1000000.0;
+        _jrcBitrate.value = _jrcBudgetKbps * _jrcRate.target / 1000000.0;
         [self jrcManualRate];
     }
     [self jrcUpdateStats];
@@ -251,15 +280,29 @@
 }
 
 - (void)jrcManualRate {
-    if (!_jrcReady || !_jrcRateSupported) return;
+    if (!_jrcReady || !_jrcRateSupported || _jrcBudgetKbps <= 0) return;
     _jrcAuto.on = NO;
     _jrcRate.automatic = false;
     _jrcBitrate.value = roundf(_jrcBitrate.value * 2) / 2;
-    _jrcRate.target = MAX(200, MIN(1000, (int)lround(_jrcBitrate.value * 1000000.0 / self.streamConfig.bitRate)));
+    _jrcRate.target = JRManualPermille(_jrcBitrate.value, _jrcBudgetKbps);
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if ([prefs boolForKey:@"JRAutoBitrate"] || [prefs doubleForKey:@"JRBitrateMbps"] != _jrcBitrate.value) {
+        [prefs setDouble:_jrcBitrate.value forKey:@"JRManualBitrateMbps"];
+        [prefs setDouble:_jrcBitrate.value forKey:@"JRBitrateMbps"];
+        [prefs setBool:NO forKey:@"JRAutoBitrate"];
+    }
     [self jrcUpdateStats];
 }
 
 - (void)jrcUpdateRate:(NSDictionary *)report now:(CFTimeInterval)now rtt:(int)rtt jitter:(int)jitter {
+    // UI actions also refresh this view. Sample cumulative counters only
+    // once per telemetry interval, independently of panel visibility.
+    if (!_jrcInactive && now - _jrcLinkAt >= 0.95) {
+        _jrcLinkAt = now;
+        LiJavaRemoteGetLinkStats(&_jrcVideoPackets, &_jrcFecRecovered, &_jrcFecFailed);
+        if (_jrcRateSupported)
+            JRObserveLink(&_jrcRate, now, _jrcVideoPackets, _jrcFecRecovered, _jrcFecFailed, rtt, jitter);
+    }
     if (_jrcRateSupported && !_jrcInactive) {
         JRSampleRate(&_jrcRate, now, LiJavaRemoteLossReport(), rtt, jitter);
         if (!_jrcBitrate.tracking && JRRateDue(&_jrcRate, now)) {
@@ -273,7 +316,7 @@
     }
     double target = [report[@"encoderKbps"] doubleValue] / 1000;
     if (_jrcRate.automatic && !_jrcBitrate.tracking)
-        _jrcBitrate.value = self.streamConfig.bitRate * _jrcRate.target / 1000000.0;
+        _jrcBitrate.value = _jrcBudgetKbps * _jrcRate.target / 1000000.0;
     _jrcRateValue.text = _jrcRate.automatic
         ? (target > 0 ? [NSString stringWithFormat:@"编码目标  %.1f Mbps", target] : @"等待编码目标反馈")
         : [NSString stringWithFormat:@"手动目标  %.1f Mbps", _jrcBitrate.value];
@@ -289,7 +332,7 @@
     if (!_jrcRateSupported) _jrcRateHint.text = @"主机未提供实时码率调节，请在工作台更改后重新连接。";
     else if (_jrcRateFailed) _jrcRateHint.text = @"码率请求发送失败，正在重试。";
     else if (_jrcRate.lastSent != _jrcRate.target) _jrcRateHint.text = @"等待发送最新码率目标…";
-    else _jrcRateHint.text = [NSString stringWithFormat:@"本次可调 %.1f – %.1f Mbps。拖动滑块切换为手动。", _jrcBitrate.minimumValue, _jrcBitrate.maximumValue];
+    else _jrcRateHint.text = [NSString stringWithFormat:@"本次可调 %.1f – %.1f Mbps。手动选择的码率下次仍会使用。", _jrcBitrate.minimumValue, _jrcBitrate.maximumValue];
 }
 
 - (void)jrcUpdatePrivacy:(NSDictionary *)privacy {
@@ -298,6 +341,7 @@
     BOOL on = [phase isEqualToString:@"on"];
     BOOL off = [phase isEqualToString:@"off"];
     BOOL failed = [phase isEqualToString:@"failed"];
+    if (privacy) _jrcPrivacyClear = off || failed || (!authorized && [phase isEqual:@"unknown"]);
     if (_jrcPrivacyDeadline) {
         if (!authorized || (_jrcRequestOn ? on : off)) {
             _jrcPrivacyDeadline = 0;
@@ -339,7 +383,7 @@
 - (void)jrcStatsChanged {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults setBool:_jrcStats.on forKey:@"JRStatsVisible"];
-    [defaults setDouble:1 - _jrcTransparency.value / 100.0 forKey:@"JRStatsBackgroundOpacity"];
+    [defaults setDouble:1 - round(_jrcTransparency.value) / 100.0 forKey:@"JRStatsBackgroundOpacity"];
     [self jrcUpdateStats];
 }
 
@@ -358,35 +402,34 @@
     NSDictionary *report = [self jrcDesktopReport];
     [self jrcUpdateRate:report now:now rtt:measured ? (int)rtt : -1 jitter:measured ? (int)jitter : -1];
     [self jrcUpdatePrivacy:report[@"privacy"]];
-    _jrcTextSync.enabled = _jrcKeyboard.enabled = _jrcCopy.enabled = _jrcPaste.enabled = _jrcLayoutReady && !_jrcWatchOnly;
-    _jrcDisplay.enabled = _jrcLayoutReady && _jrcScreens.count > 1;
+    [self jrcUpdateClipboardUI:report];
     _jrcHandle.accessibilityValue = _jrcWatchOnly ? @"观看模式" : @"控制模式";
-    _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor;
-    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled() || self.traitCollection.accessibilityContrast == UIAccessibilityContrastHigh;
-    double transparency = solid ? 0 : round(_jrcTransparency.value);
-    _jrcTransparency.enabled = !solid;
+    _jrcHUD.hidden = !_jrcStats.on && !_jrcPoor && !_jrcTransparency.tracking;
+    // An explicit HUD choice is independent of the popover material.
+    double transparency = round(_jrcTransparency.value);
     _jrcAlphaValue.text = [NSString stringWithFormat:@"%.0f%%", transparency];
+    _jrcTransparency.accessibilityValue = _jrcAlphaValue.text;
     _jrcHUD.backgroundColor = [UIColor colorWithWhite:0.04 alpha:1 - transparency / 100.0];
+    _jrcHUDPrimary.layer.shadowRadius = _jrcHUDDetail.layer.shadowRadius = transparency >= 50 ? 2.0 : 1.5;
     video_stats_t stats;
     NSString *codec = nil;
     BOOL valid = [_streamMan jrcVideoStats:&stats codec:&codec] && stats.endTime > stats.startTime &&
                  now - stats.endTime < 3 && stats.totalFrames > 0;
-    _jrcFormat.text = [NSString stringWithFormat:@"%d × %d  ·  %d FPS  ·  %@", self.streamConfig.width,
-                       self.streamConfig.height, self.streamConfig.frameRate, codec ?: @"连接中"];
+    if (codec.length) _jrcCodec = codec;
+    [self jrcUpdateLiveFormat:report];
     if (_jrcHUD.hidden) return;
     NSString *delay = measured ? [NSString stringWithFormat:@"%u ms", rtt] : @"—";
     NSString *variation = measured ? [NSString stringWithFormat:@"%u ms", jitter] : @"—";
     NSString *fps = valid ? [NSString stringWithFormat:@"%.1f", stats.receivedFrames / (stats.endTime - stats.startTime)] : @"—";
     NSString *lost = valid ? [NSString stringWithFormat:@"%.1f%%", 100.0 * stats.networkDroppedFrames / stats.totalFrames] : @"—";
-    const RTP_VIDEO_STATS *packets = LiGetRTPVideoStats();
     double target = [report[@"encoderKbps"] doubleValue] / 1000;
     NSString *bitrate = target > 0 ? [NSString stringWithFormat:@"%.1f Mbps", target] : @"—";
-    _jrcHUDPrimary.text = _jrcStats.on ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
+    _jrcHUDPrimary.text = (_jrcStats.on || _jrcTransparency.tracking) ? [NSString stringWithFormat:@"延迟 %@    接收 %@ FPS    目标 %@", delay, fps, bitrate] : @"网络不稳定，请降低码率";
     NSString *mode = _jrcRate.automatic && _jrcRateSupported ? [NSString stringWithFormat:@"自动 %.0f%%", _jrcRate.target / 10.0] : @"固定码率";
-    _jrcHUDDetail.hidden = !_jrcStats.on;
-    _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 失败 %u\n%d × %d    %u 包    %@",
-                          variation, lost, packets->packetCountFecFailed, self.streamConfig.width,
-                          self.streamConfig.height, packets->packetCountVideo, mode];
+    _jrcHUDDetail.hidden = !_jrcStats.on && !_jrcTransparency.tracking;
+    _jrcHUDDetail.text = [NSString stringWithFormat:@"波动 %@    丢帧 %@    FEC 恢复 %u 包 / 失败 %u 帧\n%d × %d    %u 包    %@",
+                          variation, lost, _jrcFecRecovered, _jrcFecFailed, self.streamConfig.width,
+                          self.streamConfig.height, _jrcVideoPackets, mode];
 }
 
 - (UILabel *)jrcLabel:(NSString *)text style:(UIFontTextStyle)style {
@@ -447,17 +490,26 @@
     [_jrcPresets addTarget:self action:@selector(jrcChoosePreset) forControlEvents:UIControlEventValueChanged];
     _jrcBitrate = [UISlider new];
     _jrcBitrate.accessibilityLabel = @"手动码率，单位 Mbps";
-    _jrcBitrate.maximumValue = self.streamConfig.bitRate / 1000.0;
-    _jrcBitrate.minimumValue = MIN(_jrcBitrate.maximumValue, MAX(1, ceil(self.streamConfig.bitRate / 500.0) / 10));
-    _jrcBitrate.value = _jrcBitrate.maximumValue;
+    [self jrcSetBudget:self.streamConfig.bitRate];
     [_jrcBitrate addTarget:self action:@selector(jrcManualRate) forControlEvents:UIControlEventValueChanged];
     _jrcRateValue = [self jrcLabel:nil style:UIFontTextStyleHeadline];
     _jrcRateHint = [self jrcLabel:nil style:UIFontTextStyleFootnote];
     _jrcFormat = [self jrcLabel:nil style:UIFontTextStyleSubheadline];
+    _jrcLiveHint = [self jrcLabel:nil style:UIFontTextStyleFootnote];
+    _jrcLiveResolution = JRSegments(@"实时分辨率", @[@"720p", @"1080p", @"1440p"], UISegmentedControlNoSegment);
+    _jrcLiveFPS = JRSegments(@"实时帧率", @[@"30", @"60", @"90", @"120", @"144"], UISegmentedControlNoSegment);
+    for (UISegmentedControl *control in @[_jrcLiveResolution, _jrcLiveFPS]) {
+        [control addTarget:self action:@selector(jrcChooseLiveFormat:) forControlEvents:UIControlEventValueChanged];
+    }
+    NSInteger maximum = UIScreen.mainScreen.maximumFramesPerSecond;
+    for (NSUInteger index = 0; index < JRFrameRates().count; index++)
+        [_jrcLiveFPS setEnabled:JRFrameRates()[index].integerValue <= maximum forSegmentAtIndex:index];
     return [self jrcStack:@[
+        _jrcFormat,
+        [self jrcLabel:@"分辨率" style:UIFontTextStyleBody], _jrcLiveResolution,
+        [self jrcLabel:@"帧率（FPS）" style:UIFontTextStyleBody], _jrcLiveFPS, _jrcLiveHint,
         [self jrcRow:@"自动调整码率" icon:@"jr-gauge" control:_jrcAuto],
-        _jrcPresets, _jrcRateValue, _jrcBitrate, _jrcRateHint, _jrcFormat,
-        [self jrcLabel:@"实时调整仅在本次连接生效。分辨率和帧率可在工作台修改。" style:UIFontTextStyleFootnote]
+        _jrcPresets, _jrcRateValue, _jrcBitrate, _jrcRateHint
     ]];
 }
 
@@ -479,21 +531,27 @@
     _jrcAlphaValue = [self jrcLabel:nil style:UIFontTextStyleSubheadline];
     _jrcTransparency = [UISlider new];
     _jrcTransparency.maximumValue = 100;
+    _jrcTransparency.continuous = YES;
+    _jrcTransparency.accessibilityHint = @"0% 为实色背景，100% 只显示文字";
     _jrcTransparency.value = 100 * (1 - [defaults doubleForKey:@"JRStatsBackgroundOpacity"]);
     _jrcTransparency.accessibilityLabel = @"网络面板背景透明度";
     [_jrcTransparency addTarget:self action:@selector(jrcStatsChanged) forControlEvents:UIControlEventValueChanged];
+    [_jrcTransparency addTarget:self action:@selector(jrcUpdateStats)
+               forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     _jrcDisplay = [self jrcButton:@"切换显示器" icon:@"jr-monitor" action:@selector(jrcSwitchDisplay:)];
     _jrcKeyboard = [self jrcButton:@"打开键盘" icon:@"jr-keyboard" action:@selector(jrcShowKeyboard)];
-    _jrcTextSync = [self jrcSwitch:@"自动接收新复制的文本" on:NO action:@selector(jrcToggleTextSync)];
-    _jrcCopy = [self jrcButton:@"复制远端文本" icon:@"jr-clipboard" action:@selector(jrcRequestCopy)];
-    _jrcPaste = [self jrcButton:@"将 iPad 文本粘贴到远端" icon:@"jr-clipboard" action:@selector(jrcPasteLocal)];
+    _jrcTextSync = [self jrcSwitch:@"自动同步剪贴板" on:NO action:@selector(jrcToggleTextSync)];
+    _jrcClipInfo = [self jrcLabel:nil style:UIFontTextStyleFootnote];
+    _jrcClipStatus = [self jrcLabel:nil style:UIFontTextStyleFootnote];
+    _jrcClipStatus.hidden = YES;
+    _jrcCopy = [self jrcButton:@"复制电脑内容到 iPad" icon:@"jr-clipboard" action:@selector(jrcRequestCopy)];
+    _jrcPaste = [self jrcButton:@"将 iPad 内容粘贴到电脑" icon:@"jr-clipboard" action:@selector(jrcPasteLocal)];
     return [self jrcStack:@[
         [self jrcRow:@"显示详细网络状态" icon:@"jr-activity" control:_jrcStats],
         [self jrcRow:@"背景透明度" icon:@"jr-eye" control:_jrcAlphaValue], _jrcTransparency,
         _jrcDisplay, _jrcKeyboard,
-        [self jrcRow:@"自动接收新复制的文本" icon:@"jr-clipboard" control:_jrcTextSync],
-        [self jrcLabel:@"仅本次控制期间生效。电脑新复制的文本会替换 iPad 剪贴板内容。" style:UIFontTextStyleFootnote],
-        _jrcCopy, _jrcPaste,
+        [self jrcRow:@"自动同步剪贴板" icon:@"jr-clipboard" control:_jrcTextSync],
+        _jrcClipInfo, _jrcClipStatus, _jrcCopy, _jrcPaste,
         [self jrcLabel:@"三指轻点可切换键盘。观看模式下，键盘、鼠标和剪贴板均停用。" style:UIFontTextStyleFootnote]
     ]];
 }
@@ -533,7 +591,10 @@
 - (void)jrcAddStreamControls {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults registerDefaults:@{@"JRAutoBitrate":@YES, @"JRStatsBackgroundOpacity":@0.6}];
-    _jrcRate = JRInitialRate([defaults boolForKey:@"JRAutoBitrate"]);
+    _jrcRate = JRInitialRate(self.streamConfig.jrRecovering ? self.streamConfig.jrResumeAutomatic :
+                             [defaults boolForKey:@"JRAutoBitrate"]);
+    if (self.streamConfig.jrRecovering)
+        _jrcRate.target = MAX(200, MIN(1000, self.streamConfig.jrResumeRate));
     [self jrcInstallHUD];
     _jrcEdge = UIRectEdgeRight;
     _jrcFraction = 0.22;

@@ -6,6 +6,22 @@ xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework CoreGraphic
 "$RUNNER_TEMP/jr-display-test"
 xcrun --sdk macosx clang -std=c11 "$here/verification/quality_test.c" -o "$RUNNER_TEMP/jr-quality-test"
 "$RUNNER_TEMP/jr-quality-test"
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror "$here/verification/clipboard_test.c" -o "$RUNNER_TEMP/jr-clipboard-test"
+"$RUNNER_TEMP/jr-clipboard-test"
+xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework CoreGraphics \
+    "$here/verification/clipboard_protocol_test.m" -o "$RUNNER_TEMP/jr-clipboard-protocol"
+"$RUNNER_TEMP/jr-clipboard-protocol"
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror "$here/verification/file_flow_test.c" -o "$RUNNER_TEMP/jr-file-flow"
+"$RUNNER_TEMP/jr-file-flow"
+xcrun --sdk macosx clang -fobjc-arc -framework Foundation \
+    "$here/verification/file_protocol_test.m" -o "$RUNNER_TEMP/jr-file-protocol"
+"$RUNNER_TEMP/jr-file-protocol"
+xcrun --sdk macosx clang -fobjc-arc -framework Foundation \
+    "$here/verification/file_storage_test.m" -o "$RUNNER_TEMP/jr-file-storage"
+"$RUNNER_TEMP/jr-file-storage"
+xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework Security \
+    "$here/verification/file_proof_test.m" -o "$RUNNER_TEMP/jr-file-proof"
+"$RUNNER_TEMP/jr-file-proof"
 src=tools/moonlight-ipad-build-src
 out="$RUNNER_TEMP/jr-simulator"
 udid=$(xcrun simctl list devices available -j | python3 -c '
