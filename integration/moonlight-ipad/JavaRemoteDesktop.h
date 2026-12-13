@@ -111,7 +111,9 @@ static inline CGRect JRCanvas(NSArray *screens) {
 
 static inline CGSize JRRaster(NSArray *screens, CGSize requested) {
     CGRect canvas = JRCanvas(screens);
-    if (CGRectIsNull(canvas) || screens.count < 2) return requested;
+    // A virtual 4:3 desktop is a single tile too. Preserve its aspect
+    // through launch, reconnect and live changes instead of padding to 16:9.
+    if (CGRectIsNull(canvas)) return requested;
     CGFloat scale = 0;
     for (NSDictionary *screen in screens) {
         CGSize s = JRDisplayRect(screen).size;

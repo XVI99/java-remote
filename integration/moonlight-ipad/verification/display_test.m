@@ -11,6 +11,14 @@ int main(void) {
             @"width":@2560,@"height":@1440,@"screenKey":b} mutableCopy];
         NSArray *screens = @[first,second];
         CGSize size = CGSizeMake(2560,1440);
+        NSArray *tablet = @[@{@"id":@"panel",@"name":@"Tablet",@"x":@0,@"y":@0,
+                              @"width":@1920,@"height":@1440}];
+        assert(!JRDisplayKey(tablet, nil));
+        assert(CGSizeEqualToSize(JRStreamRaster(tablet,size,nil),CGSizeMake(1920,1440)));
+        assert(JRLiveSame(JRLiveRaster(tablet,@"panel",nil,1080,60,YES),(JRLiveSize){1440,1080,60}));
+        assert(JRLiveSame(JRLiveRaster(tablet,@"panel",nil,720,60,NO),(JRLiveSize){960,720,60}));
+        assert(CGSizeEqualToSize(JRStreamRaster(@[first],size,nil),size));
+        assert(CGSizeEqualToSize(JRStreamRaster(nil,size,nil),size));
         NSMutableDictionary *idle = [@{@"protocol":@1, @"sessionAccess":@YES, @"textScope":@"0",
             @"displays":screens, @"privacy":@{@"authorized":@NO,@"phase":@"unknown"}} mutableCopy];
         assert(!JRIdleDesktop(idle,screens));
