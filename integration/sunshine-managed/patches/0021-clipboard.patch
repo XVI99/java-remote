@@ -1,0 +1,269 @@
+diff --git a/src/jrc_clipboard_service.hpp b/src/jrc_clipboard_service.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/jrc_clipboard_service.hpp
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include "jrc_clipboard.hpp"
++#include "jrc_clipboard_slot.hpp"
++#include "jrc_desktop_services.hpp"
++
++namespace jrc::clip {
++  using json = nlohmann::json;
++  inline json failure(const char *reason) { return {{"ok",false},{"reason",reason}}; }
++  inline int digit(unsigned char value) {
++    if ('0' <= value && value <= '9') return value-'0';
++    if ('a' <= value && value <= 'f') return value-'a'+10;
++    return -1;
++  }
++
++  // The caller derives scope from the pinned peer and encrypted control mode,
++  // never from the incoming body. Each chunk/commit checks it again.
++  template<class Granted, class Read, class Write, class Current>
++  json exchange(const json &body, std::uint64_t scope, Granted granted, Read fetch, Write publish, Current current) {
++    const auto param = [&](const char *name) -> const std::string & {
++      static const std::string empty;
++      return body.contains(name) && body[name].is_string() ? body[name].get_ref<const std::string &>() : empty;
++    };
++    const auto &op = param("op"), &id = param("id");
++    const bool push = op == "push", commit = op == "commit";
++    std::uint64_t revision = 0, offset = 0;
++    if (!scope || !body.is_object() || param("scope") != std::to_string(scope) || !granted() ||
++        id.size()!=32 || id.find_first_not_of("0123456789abcdef")!=std::string::npos ||
++        (!push && !commit && op!="pull") ||
++        !desktop_services::number(param("revision"),revision) || revision > MAXDWORD ||
++        !desktop_services::number(param("offset"),offset)) return failure("invalid");
++    auto job = clipboard_slot::open(scope,revision,id,push||commit,!commit && !offset);
++    if (!job) return failure("expired");
++    std::lock_guard guard {job->guard};
++    const auto finish = [&](json result) {
++      clipboard_slot::close(job);
++      return result;
++    };
++    if (current() != revision) return finish(failure("changed"));
++    if (commit) {
++      if (!job->total || job->data.size() != job->total || offset != job->total) return finish(failure("incomplete"));
++      DWORD actual = 0;
++      const auto state = publish(job->data,DWORD(revision),actual,granted);
++      if (state != status::ok) return finish(failure(state == status::changed ? "changed" :
++                        state == status::busy ? "busy" : "invalid"));
++      return finish({{"ok",true},{"revision",std::to_string(actual)}});
++    }
++    if (push) {
++      const auto &encoded = param("data");
++      std::uint64_t total = 0;
++      if (!desktop_services::number(param("total"),total) || total <= offset ||
++          offset != job->data.size() || (offset && job->total != total) ||
++          encoded.size() != 2 * std::min<std::uint64_t>(chunk_size,total-offset) ||
++          (!offset && !room(total))) return finish(failure("invalid"));
++      if (!offset) job->total = total;
++      for (std::size_t i=0; i<encoded.size(); i+=2) {
++        const auto hi = digit(encoded[i]), lo = digit(encoded[i+1]);
++        if (hi < 0 || lo < 0) return finish(failure("invalid"));
++        job->data.push_back(static_cast<unsigned char>(16*hi + lo));
++      }
++      return {{"ok",true},{"offset",std::to_string(job->data.size())}};
++    }
++    if (!offset) {
++      const auto state = fetch(DWORD(revision),job->data);
++      if (state == status::omitted) return finish({{"ok",true},{"omitted",true}});
++      if (state != status::ok) return finish(failure(state == status::changed ? "changed" : "busy"));
++      job->total = job->data.size();
++    }
++    if (offset >= job->total || offset % chunk_size) return finish(failure("invalid"));
++    const auto n = std::min<std::uint64_t>(chunk_size,job->total-offset);
++    json result = {{"ok",true},{"total",std::to_string(job->total)},{"offset",std::to_string(offset)},
++                   {"revision",std::to_string(revision)},{"data",desktop_services::hex(job->data.data()+offset,n)}};
++    if (!granted() || current() != revision) return finish(failure("changed"));
++    if (offset+n == job->total) clipboard_slot::close(job);
++    return result;
++  }
++}
+diff --git a/src/jrc_clipboard_slot.hpp b/src/jrc_clipboard_slot.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/jrc_clipboard_slot.hpp
+@@ -0,0 +1,48 @@
++#pragma once
++#include <chrono>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++
++namespace jrc::clip {
++  // One short-lived transaction; never hold the slot mutex while looking up
++  // RTSP sessions, opening a clipboard, or doing HTTP work.
++  struct transaction {
++    using clock = std::chrono::steady_clock;
++    std::mutex guard;
++    std::uint64_t scope, revision, total;
++    std::string id;
++    bool uploading;
++    std::vector<unsigned char> data;
++    clock::time_point deadline = clock::now() + std::chrono::seconds(15);
++
++    transaction(std::uint64_t scope, std::uint64_t revision, std::string id, bool uploading):
++        scope(scope), revision(revision), total(0), id(std::move(id)), uploading(uploading) {}
++  };
++
++  class clipboard_slot {
++    inline static std::mutex gate;
++    inline static std::shared_ptr<transaction> active;
++  public:
++    static std::shared_ptr<transaction> open(std::uint64_t scope, std::uint64_t revision,
++                                             const std::string &id, bool upload, bool begin) {
++      std::lock_guard guard {gate};
++      if (begin) active = std::make_shared<transaction>(scope,revision,id,upload);
++      if (!active || active->scope != scope || active->revision != revision ||
++          active->id != id || active->uploading != upload ||
++          active->deadline < transaction::clock::now()) return {};
++      active->deadline = transaction::clock::now() + std::chrono::seconds(15);
++      return active;
++    }
++    static void close(const std::shared_ptr<transaction> &job) {
++      std::lock_guard guard {gate};
++      if (active == job) active.reset();
++    }
++    static void expire(std::uint32_t session = 0) {
++      std::lock_guard guard {gate};
++      if (active && ((session && (active->scope >> 32) == session) ||
++          active->deadline <= transaction::clock::now())) active.reset();
++    }
++  };
++}
+diff --git a/src/jrc_desktop_services.hpp b/src/jrc_desktop_services.hpp
+--- a/src/jrc_desktop_services.hpp
++++ b/src/jrc_desktop_services.hpp
+@@ -14,6 +14,7 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#include "jrc_clipboard.hpp"
+ #ifndef JRC_DESKTOP_TEXT_ONLY
+ #include "config.h"
+ #include "jrc_display_target.hpp"
+@@ -116,7 +117,7 @@
+     if (!OpenClipboard(nullptr)) return {{"ok",false},{"reason","busy"}};
+     struct Close { ~Close() { CloseClipboard(); } } close;
+     const auto revision = GetClipboardSequenceNumber();
+-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
++    if (jrc::clip::excluded() || !IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+       return {{"ok",true},{"revision",std::to_string(revision)},{"bytes","0"},{"data",""},{"encoding","utf-16le"},{"offset","0"},{"hasText",false}};
+     }
+     const auto handle = GetClipboardData(CF_UNICODETEXT);
+@@ -133,6 +134,9 @@
+       while (length < limit && text[length]) ++length;
+       previous = revision;
+     }
++    if (GetClipboardSequenceNumber() != revision) return {{"ok",false},{"reason","changed"}};
++    if (length >= capacity / sizeof(wchar_t) || text[length])
++      return {{"ok",false},{"reason","invalid"}};
+     auto result = text_range(reinterpret_cast<const unsigned char*>(text),length * sizeof(wchar_t),revision,expected,offset);
+     if (result.value("ok",false)) result["hasText"] = true;
+     return result;
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -28,6 +28,9 @@
+ #include "config.h"
+ #include "jrc_display_target.hpp"
+ #include "jrc_desktop_services.hpp"
++#ifdef _WIN32
++#include "jrc_clipboard_service.hpp"
++#endif
+ #include <map>
+ #include "jrc_privacy_report.hpp"
+ #include "jrc_capture_lease.hpp"
+@@ -1395,6 +1398,11 @@
+       named_cert_node["name"] = named_cert.name;
+       named_cert_node["uuid"] = named_cert.uuid;
+       named_cert_node["enabled"] = named_cert.enabled;
++      // The local authenticated admin API ties one-time incoming file
++      // approvals to enabled pairings. Never export the certificate itself.
++      if (config::sunshine.jrc_managed_mode && named_cert.enabled) {
++        named_cert_node["certificate"] = util::hex_vec(crypto::hash(named_cert.cert), true);
++      }
+       named_cert_nodes.push_back(named_cert_node);
+     }
+ 
+@@ -1906,7 +1914,11 @@
+                               {"adaptiveRate",true},{"encoderKbps",rtsp_stream::encoder_rate()},
+                               {"privacy",{{"authorized",bool(intent.grant)},{"phase",jrc::privacy_report::observe(scope)}}}};
+ #ifdef _WIN32
+-        if (access) data["clipboardRevision"] = std::to_string(GetClipboardSequenceNumber());
++        jrc::clip::clipboard_slot::expire();
++        if (access) {
++          data["clipboardRevision"] = std::to_string(GetClipboardSequenceNumber());
++          data["clipboardBundle"] = 2;
++        }
+         const auto format = rtsp_stream::session_format(owner.cert);
+         if (format.epoch && format.actual.width) {
+           data["liveFormat"] = {{"epoch",std::to_string(format.epoch)},{"serial",std::to_string(format.serial)},
+@@ -1916,6 +1928,38 @@
+ #endif
+         response->write(data.dump(),headers);
+       };
++#ifdef _WIN32
++      https_server.resource["^/jrc/clipboard/v2$"]["POST"] = [&https_server](resp_https_t response, req_https_t request) {
++        const auto owner = https_server.identity(request);
++        const auto access = rtsp_stream::desktop_scope(owner.cert);
++        if (!access || owner.cert.empty() || request->content.size() > 2*jrc::clip::chunk_size + 512) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
++        SimpleWeb::CaseInsensitiveMultimap headers;
++        headers.emplace("Content-Type","application/json");
++        headers.emplace("Cache-Control","no-store");
++        const auto granted = [&]() {
++          return https_server.identity(request).cert == owner.cert && rtsp_stream::desktop_scope(owner.cert) == access;
++        };
++        try {
++          const auto body = nlohmann::json::parse(request->content.string(),nullptr,false);
++          const auto result = jrc::clip::exchange(body,access,granted,jrc::clip::read,
++            [](const auto &bytes,DWORD expected,DWORD &actual,auto valid) {
++              return jrc::clip::publish(bytes,expected,actual,valid);
++            },[] { return GetClipboardSequenceNumber(); });
++          if (!granted()) {
++            jrc::clip::clipboard_slot::expire(static_cast<std::uint32_t>(access>>32));
++            response->write(SimpleWeb::StatusCode::client_error_forbidden);
++            return;
++          }
++          response->write(result.dump(),headers);
++        } catch (...) {
++          jrc::clip::clipboard_slot::expire(static_cast<std::uint32_t>(access>>32));
++          response->write(jrc::clip::failure("unavailable").dump(),headers);
++        }
++      };
++#endif
+       https_server.resource["^/jrc/clipboard$"]["GET"] = [&https_server](resp_https_t response, req_https_t request) {
+         const auto owner = https_server.identity(request);
+         const auto access = rtsp_stream::desktop_scope(owner.cert);
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -32,6 +32,7 @@
+ #include "stream.h"
+ #include "jrc_capture_lease.hpp"
+ #include "jrc_adaptive_rate.hpp"
++#include "jrc_clipboard_slot.hpp"
+ #include "jrc_session_access.hpp"
+ #include "jrc_canvas_pick.hpp"
+ #include "jrc_display_target.hpp"
+@@ -1360,6 +1361,7 @@
+           const bool control = next_payload[0] == 1;
+           session->desktop_access.set_control(control);
+           if (!control) {
++            jrc::clip::clipboard_slot::expire(session->launch_session_id);
+             jrc::privacy_intents::request({session::live_video_id(*session), jrc::physical_capture_lease::live_epoch()}, false);
+           }
+         }
+@@ -2431,6 +2433,7 @@
+       }
+ 
+       if (config::sunshine.jrc_managed_mode) {
++        jrc::clip::clipboard_slot::expire(session.launch_session_id);
+         jrc::privacy_intents::drop_session(session.launch_session_id);
+         jrc::canvas_pick_intents::forget(session.launch_session_id);
+       }

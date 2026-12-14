@@ -32,7 +32,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.READ;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** One selected file or directory per job. Only the receiver chooses the inbox. */
+/** One selected file or directory per job. Receivers resolve and pin every destination locally. */
 final class TransferStorage implements AutoCloseable {
     record Entry(String path, boolean directory, long size, long modified) {}
 
@@ -41,6 +41,7 @@ final class TransferStorage implements AutoCloseable {
             "[\\\\:*?\"<>|\\p{Cc}\\p{Cs}\u202a-\u202e\u2066-\u2069]|[ .]$|^(?i:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|(?:COM|LPT)[0-9¹²³]) *(?:\\.|$)");
     private static final String PARTIALS = ".JavaRemote-partials";
     private final Path inbox, stage;
+    private final String inboxIdentity;
     private final Map<String,Entry> complete = new HashMap<>();
     private String root;
     private Entry current;
@@ -50,25 +51,38 @@ final class TransferStorage implements AutoCloseable {
     private ByteBuffer prefixBuffer;
     private boolean ended;
 
+    static Entry singleFile(Path source)throws IOException {
+        var selected=local(source);
+        directories(selected.getParent(),false);
+        String name=selected.getFileName().toString();
+        validateFile(name);
+        var attrs=regular(selected);
+        if(!attrs.isRegularFile())throw new IOException("暂不支持向 iPad 发送文件夹，请选择普通文件。");
+        return new Entry(name,false,attrs.size(),attrs.lastModifiedTime().toMillis());
+    }
+
     static List<Entry> scan(Path source) throws IOException {
+        return scan(source,false);
+    }
+    static List<Entry> scan(Path source,boolean remote) throws IOException {
         Path selected = local(source);
         directories(selected.getParent(), false);
         var result = new ArrayList<Entry>();
-        collect(selected, selected.getFileName().toString(), result);
+        collect(selected, selected.getFileName().toString(), result,remote);
         result.sort(Comparator.comparing(Entry::path)); // Stable resume key and parent before child.
         return List.copyOf(result);
     }
 
-    private static void collect(Path item, String path, List<Entry> result) throws IOException {
+    private static void collect(Path item, String path, List<Entry> result,boolean remote) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException("已中断文件扫描。");
         if (result.size() >= MAX_ENTRIES) throw new IOException("单次传输最多包含 100000 个文件和目录。");
         validate(path);
-        var attrs = regular(item);
+        var attrs = remote?TransferPaths.visible(item):regular(item);
         result.add(new Entry(path, attrs.isDirectory(), attrs.isDirectory() ? 0 : attrs.size(),
                 attrs.lastModifiedTime().toMillis()));
         if (attrs.isDirectory()) {
             try (var children = Files.newDirectoryStream(item)) {
-                for (Path child : children) collect(child, path + "/" + child.getFileName(), result);
+                for (Path child : children) collect(child, path + "/" + child.getFileName(), result,remote);
             }
         }
     }
@@ -110,11 +124,16 @@ final class TransferStorage implements AutoCloseable {
     }
 
     TransferStorage(Path inbox, String peerId, String id) throws IOException {
+        this(inbox, peerId, id, "");
+    }
+
+    TransferStorage(Path inbox, String peerId, String id, String identity) throws IOException {
         if (peerId == null || peerId.isBlank() || id == null || !id.matches("[a-f0-9]{64}"))
             throw new IOException("传输标识无效。");
         this.inbox = local(inbox);
         String key = HexFormat.of().formatHex(sha256().digest((peerId + "\0" + id).getBytes(UTF_8)));
-        directories(this.inbox, true);
+        this.inboxIdentity = identity;
+        prepareInbox(this.inbox, identity);
         Path partials = this.inbox.resolve(PARTIALS);
         if (directory(partials, true) && java.io.File.separatorChar == '\\') {
             Files.getFileAttributeView(partials, DosFileAttributeView.class, NOFOLLOW_LINKS).setHidden(true);
@@ -141,6 +160,7 @@ final class TransferStorage implements AutoCloseable {
             throw new IOException("文件清单无效。");
         Path file = stage.resolve(name);
         directories(file.getParent(), false);
+        verifyInbox();
         if (entry.directory()) {
             directory(file, true);
             complete.put(name, entry);
@@ -213,6 +233,7 @@ final class TransferStorage implements AutoCloseable {
 
     Path publish() throws IOException {
         if (ended || current != null || root == null || !complete.containsKey(root)) throw new IOException("传输尚未完成。");
+        prepareInbox(inbox, inboxIdentity);
         Path item = stage.resolve(root);
         // A stale partial or a locally inserted file must never hitch a ride with a resumed folder.
         var actual = scan(item);
@@ -249,6 +270,7 @@ final class TransferStorage implements AutoCloseable {
         if (ended) return;
         close();
         directories(stage, false);
+        verifyInbox();
         // Refuse reparse points before traversing or removing anything, including on cancellation.
         try (var children = Files.newDirectoryStream(stage)) {
             for (Path child : children) {
@@ -283,6 +305,78 @@ final class TransferStorage implements AutoCloseable {
         return path;
     }
 
+    // Recheck directory identity on resume and publication. Explicit remote
+    // selections pass the stricter fixed-volume policy before reaching here.
+    static String inboxIdentity(Path path) throws IOException {
+        if (!path.isAbsolute() || !path.normalize().equals(path) || path.getParent() == null ||
+                path.toString().length() > 4096 || path.toString().startsWith("\\\\"))
+            throw new IOException("请选择本机磁盘上的普通文件夹。");
+        for (Path part : path) {
+            validate(part.toString());
+            if (PARTIALS.equalsIgnoreCase(part.toString())) throw new IOException("不能使用传输临时目录。");
+        }
+        checkVolume(path);
+        directories(path, false);
+        if (!Files.isWritable(path)) throw new IOException("所选目录不可写。");
+        return directoryIdentity(path);
+    }
+
+    private void verifyInbox() throws IOException {
+        if (!inboxIdentity.isEmpty() && !inboxIdentity.equals(directoryIdentity(inbox)))
+            throw new IOException("接收目录已改变，请重新选择。");
+    }
+
+    private static String directoryIdentity(Path path) throws IOException {
+        if (java.io.File.separatorChar != '\\') {
+            var key = regular(path).fileKey();
+            if (key == null) throw new IOException("无法验证目录标识。");
+            return key.toString();
+        }
+        var api = Kernel.INSTANCE;
+        // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        var handle = api.CreateFileW(new WString("\\\\?\\" + path), 0, 7, null, 3, 0x02200000, null);
+        if (handle == null || Pointer.nativeValue(handle) == -1L) throw new IOException("无法验证接收目录。");
+        try (var info = new Memory(52)) {
+            if (api.GetFileInformationByHandle(handle, info) == 0 || (info.getInt(0) & 0x410) != 0x10)
+                throw new IOException("所选目录不是普通本地目录。");
+            return Integer.toHexString(info.getInt(28)) + "-" + Integer.toHexString(info.getInt(44)) +
+                    "-" + Integer.toHexString(info.getInt(48));
+        } finally { api.CloseHandle(handle); }
+    }
+
+    private static void checkVolume(Path path) throws IOException {
+        if (java.io.File.separatorChar != '\\') return;
+        int drive = Kernel.INSTANCE.GetDriveTypeW(new WString(path.getRoot().toString()));
+        if (drive != 2 && drive != 3 && drive != 6)
+            throw new IOException("不支持网络驱动器或不可用的磁盘。");
+    }
+
+    static boolean fixedVolume(Path root){
+        if(java.io.File.separatorChar!='\\')return true;
+        String text=root.toString();
+        if(text.length()!=3||text.charAt(1)!=':'||text.charAt(2)!='\\')return false;
+        // A substituted drive can report DRIVE_FIXED while concealing the
+        // directory it points into. Permit direct device mappings only.
+        char[] mapping=new char[1024];
+        var api=Kernel.INSTANCE;
+        return api.QueryDosDeviceW(new WString(text.substring(0,2)),mapping,mapping.length)>0 &&
+                Native.toString(mapping).startsWith("\\Device\\") && api.GetDriveTypeW(new WString(text))==3;
+    }
+
+    static void prepareInbox(Path inbox, String identity) throws IOException {
+        if (identity.isEmpty()) {
+            checkVolume(local(inbox));
+            directories(inbox, true);
+        } else if (!identity.equals(inboxIdentity(inbox))) {
+            throw new IOException("接收目录已改变，请重新选择。");
+        }
+    }
+
+    static void validateFile(String name) throws IOException {
+        if(name==null||name.isBlank()||name.contains("/"))throw new IOException("文件名无效。");
+        validate(name);
+    }
+
     private static void validate(String path) throws IOException {
         if (path == null || path.length() > 4096) throw new IOException("文件路径无效。");
         String[] components = path.split("/", -1);
@@ -293,7 +387,7 @@ final class TransferStorage implements AutoCloseable {
         }
     }
 
-    private static BasicFileAttributes regular(Path path) throws IOException {
+    static BasicFileAttributes regular(Path path) throws IOException {
         var attrs = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
         // On Windows a junction can report both isDirectory() and isOther().
         if (attrs.isSymbolicLink() || attrs.isOther() || !(attrs.isDirectory() || attrs.isRegularFile()))
@@ -317,10 +411,12 @@ final class TransferStorage implements AutoCloseable {
             } catch (FileAlreadyExistsException concurrent) { /* Check below. */ }
         }
         if (!regular(path).isDirectory()) throw new IOException("需要常规目录。");
+        if (java.io.File.separatorChar == '\\' && (((int)Files.getAttribute(path, "dos:attributes", NOFOLLOW_LINKS)) & 0x400) != 0)
+            throw new IOException("不支持重解析目录。");
         return false;
     }
 
-    private static void checkSingleLink(Path file) throws IOException {
+    static void checkSingleLink(Path file) throws IOException {
         if (java.io.File.separatorChar != '\\') {
             if ((int) Files.getAttribute(file, "unix:nlink", NOFOLLOW_LINKS) != 1) throw new IOException("续传文件存在硬链接。");
             return;
@@ -338,6 +434,8 @@ final class TransferStorage implements AutoCloseable {
     private interface Kernel extends StdCallLibrary {
         Kernel INSTANCE = Native.load(NativeDisplays.systemDll("kernel32"), Kernel.class);
         Pointer CreateFileW(WString path, int access, int sharing, Pointer security, int creation, int flags, Pointer template);
+        int GetDriveTypeW(WString root);
+        int QueryDosDeviceW(WString name,char[] buffer,int maxChars);
         int GetFileInformationByHandle(Pointer file, Pointer info);
         int CloseHandle(Pointer file);
     }

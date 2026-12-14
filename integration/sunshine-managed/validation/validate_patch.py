@@ -150,7 +150,11 @@ def main():
         (BASE / "patches" / "0017-live-rate.patch", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"),
         (BASE / "patches" / "0018-session-access.patch", "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"),
         (BASE / "patches" / "0019-single-display-stream.patch", "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"),
+        (BASE / "patches" / "0020-live-format.patch", "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
+        (BASE / "patches" / "0021-clipboard.patch", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
     )
+    require(digest((BASE / "desktop-services/jrc_clipboard.hpp").read_bytes()) ==
+            "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107", "shared clipboard formats")
     for path, expected in subsequent:
         require(digest(path.read_bytes()) == expected, f"reviewed patch hash: {path.name}")
     patch_data = patch.read_bytes()
@@ -180,7 +184,7 @@ def main():
         baseline = dict(before)
         wix_path = "cmake/packaging/windows_wix.cmake"
         baseline[wix_path] = git(upstream, "show", f"{PIN}:{wix_path}").decode("utf-8")
-        for name in ("src/input.cpp", "src/input.h", "src/nvhttp.h", "src/nvhttp.cpp", "src/platform/windows/display_base.cpp",
+        for name in ("src/platform/common.h", "src/input.cpp", "src/input.h", "src/nvhttp.h", "src/nvhttp.cpp", "src/platform/windows/display_base.cpp",
                      "src/platform/windows/display.h", "src/platform/windows/display_vram.cpp",
                      "src/rtsp.cpp", "src/rtsp.h", "src/stream.cpp", "src/stream.h", "src/video.cpp", "src/video.h"):
             baseline[name] = git(upstream, "show", f"{PIN}:{name}").decode("utf-8")
@@ -321,6 +325,12 @@ def main():
                 and "capture_canvas(selected_screen)" in (tree / "src/platform/windows/display_vram.cpp").read_text(encoding="utf-8"),
                 "screen selector is checked before launching and when opening the capture device")
         checks.append("authenticated single-display capture")
+        require('https_server.resource["^/jrc/format$"]["POST"]' in nvhttp and
+                'https_server.resource["^/jrc/clipboard/v2$"]["POST"]' in nvhttp and
+                'rtsp_stream::desktop_scope(owner.cert) == access' in nvhttp and
+                'stream::session::client_cert(session) != cert' in (tree / "src/rtsp.cpp").read_text(encoding="utf-8"),
+                "live changes stay on the active peer and clipboard requires control")
+        checks.append("active-session video changes and clipboard bundles")
         patched_count = sum(1 for file in tree.rglob("*") if file.is_file() and ".git" not in file.relative_to(tree).parts)
         for path in reversed([patch, *(path for path, _ in subsequent)]):
             apply(path, "--reverse", "--check")
@@ -337,7 +347,7 @@ def main():
     require(git(upstream, "status", "--porcelain", "--untracked-files=no") == original_status, "mirror preserved")
     result = dict(status="static-source-validation-passed", sourceCommit=PIN,
                   patchSha256=digest(patch_data), changedSourceFiles=patched_count,
-                  checks=["pristine pinned mirror; replay and reverse of 0001–0019; deterministic 0001 reproduction", *checks],
+                  checks=["pristine pinned mirror; replay and reverse of 0001–0021; deterministic 0001 reproduction", *checks],
                   notPerformed=["Sunshine compilation", "Sunshine executable or --version/capabilities invocation", "capture/GPU/desktop/listener/stream tests", "service, driver, installer, firewall or global-setting actions"])
     if args.report:
         report = args.report.resolve()

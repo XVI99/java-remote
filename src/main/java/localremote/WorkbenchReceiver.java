@@ -16,7 +16,7 @@ final class WorkbenchReceiver implements AutoCloseable {
                 List<Map<String,String>> pending, List<Map<String,String>> paired) {
         static View idle(String message) { return new View(false,false,false,message,47989,List.of(),List.of()); }
     }
-    private record Target(String scope, AccountPeers peers, FileTransfers transfers) {}
+    private record Target(String scope, AccountPeers peers, FileTransfers transfers, ControlPairHistory history) {}
     private final SunshineBackend backend=new SunshineBackend();
     private final SunshinePrivacy privacy=new SunshinePrivacy(backend);
     private final java.util.concurrent.ExecutorService worker=Executors.newSingleThreadExecutor(WorkerBridge.daemon("local-receiver"));
@@ -30,6 +30,142 @@ final class WorkbenchReceiver implements AutoCloseable {
     private long nextOnlineAttempt, nextEndpointCheck;
     private boolean endpointsReady;
     private boolean refreshing;
+    private volatile boolean screenBusy, driverReady;
+    private volatile String screenMessage="";
+    private volatile VirtualDisplayBroker screen;
+    private boolean checkedDriver;
+    private final ScreenTimeout screenTimeout=new ScreenTimeout();
+
+    // Only successful capture queries count as idle. A failed poll must never
+    // disconnect an active viewer. Allow time for display changes/reconnection.
+    static final class ScreenTimeout {
+        private long idleSince;
+        private boolean used, idle;
+        void begin(long now) { idleSince=now; used=false; idle=true; }
+        boolean expired(boolean streaming, long now) {
+            if (streaming) { used=true; idle=false; return false; }
+            if (!idle) { idleSince=now; idle=true; }
+            return now-idleSince>=TimeUnit.MINUTES.toNanos(used?1:10);
+        }
+    }
+
+    Map<String,Object> screenView() {
+        return Map.of("busy",screenBusy,"active",screen!=null,"ready",driverReady,"message",screenMessage);
+    }
+
+    private long lastTabletScreen;
+    private synchronized String requestTabletScreen(AccountPeers.ScreenAccess access)throws IOException{
+        if(target==null || target.peers()!=access.owner())throw new IOException();
+        access.check();
+        if(screenBusy)return "busy";
+        if(screen!=null)return "active";
+        if(!driverReady)return "driver";
+        long now=System.nanoTime();
+        if(lastTabletScreen!=0 && now-lastTabletScreen<TimeUnit.SECONDS.toNanos(30))return "busy";
+        lastTabletScreen=now;
+        // The peer can request only a preinstalled tablet preset. Windows
+        // still owns driver selection, local UAC approval and screen teardown.
+        screenCommand("screen-on","tablet","",access);
+        return "pending";
+    }
+
+    // Never block the workbench IPC reader on a UAC dialog or driver install.
+    synchronized void screenCommand(String command,String preset,String archive) throws IOException {
+        screenCommand(command,preset,archive,null);
+    }
+    private void screenCommand(String command,String preset,String archive,AccountPeers.ScreenAccess access) throws IOException {
+        var owner=target;
+        if (owner==null || screenBusy) throw new IOException("请等待本机接收服务就绪。");
+        screenBusy=true;
+        screenMessage="正在处理超级屏请求…";
+        worker.execute(()->{
+            try {
+                if (owner!=target) return;
+                if(access!=null)access.check();
+                switch(command) {
+                    case "screen-driver" -> {
+                        var uri=java.net.URI.create(archive);
+                        if (screen!=null || !"file".equalsIgnoreCase(uri.getScheme()) || uri.getAuthority()!=null)
+                            throw new IOException("请选择本地驱动 ZIP。");
+                        VirtualDisplayBroker.importDriver(Path.of(uri));
+                        driverReady=true;
+                        screenMessage="驱动已核验，可开启超级屏。";
+                    }
+                    case "screen-on" -> openScreen(owner,preset);
+                    case "screen-off" -> {
+                        if (screen!=null) closeScreen(owner);
+                    }
+                    default -> throw new IOException("无效的超级屏请求。");
+                }
+            } catch (Exception failure) {
+                driverReady=VirtualDisplayPackage.detect()==VirtualDisplayPackage.State.REVIEWED;
+                screenMessage=failure instanceof IOException io && io.getMessage()!=null ? io.getMessage()
+                        : "超级屏操作失败，请检查驱动和接收服务。";
+            } finally { screenBusy=false; }
+        });
+    }
+
+    private void requireIdleHost(Target owner) throws IOException {
+        if (owner!=target || instance==null || instance.virtualDisplay() || !instance.supportsVirtualDisplay()
+                || !instance.supportsPhysicalCaptureLease() || !backend.status().managementReady())
+            throw new IOException("本机接收服务尚未就绪。");
+        if (new SunshineAdminClient(SunshineSecretStore.windows()).physicalCapture(instance)!=null)
+            throw new IOException("请先结束当前串流，再开启超级屏。");
+    }
+
+    private void openScreen(Target owner,String preset)throws Exception {
+        var mode=Win32DisplayTopology.Mode.superScreen(preset);
+        if (screen!=null) throw new IOException("超级屏已开启。");
+        requireIdleHost(owner);
+        screenMessage="正在等待 Windows 确认并创建扩展桌面…";
+        var lease=VirtualDisplayBroker.open(preset);
+        try {
+            requireIdleHost(owner);
+            restartForDisplay(owner);
+            instance=SunshineManagedProfile.changeDisplay(instance,lease.target().selection());
+            screen=lease;
+            start(owner);
+            if (owner!=target) throw new IOException("登录状态已改变。");
+            screenTimeout.begin(System.nanoTime());
+            screenMessage="已开启 · "+mode.width()+" × "+mode.height()+" · 60 Hz";
+        } catch(Exception failure) {
+            if(screen==lease) closeScreen(owner);
+            else lease.close();
+            throw failure;
+        }
+    }
+
+    private void restartForDisplay(Target owner)throws Exception {
+        publish(owner,false,"正在切换本机显示源…",null);
+        endpointsReady=false;
+        nextOnlineAttempt=nextEndpointCheck=0;
+        hostFingerprint=null;
+        stopCapture();
+    }
+
+    private void closeScreen(Target owner)throws Exception {
+        restartForDisplay(owner);
+        releaseScreen();
+    }
+
+    private void releaseScreen() throws IOException {
+        var prior=screen;
+        if(prior==null)return;
+        try { prior.close(); }
+        finally {
+            screen=null;
+            screenMessage="超级屏已关闭，正在恢复原显示源。";
+        }
+        restoreDisplay();
+    }
+
+    private void restoreDisplay() throws IOException {
+        if(instance==null || !instance.virtualDisplay() || screen!=null)return;
+        SunshineManagedProfile.verifyRetiredVirtualDisplay(instance);
+        if (instance.physicalFallback().isEmpty()) throw new IOException("未找到原显示源。");
+        instance=SunshineManagedProfile.changeDisplay(instance,instance.physicalFallback());
+        screenMessage="已恢复原显示源。";
+    }
 
     WorkbenchReceiver(Path application,Path profiles,Path accountDirectory) {
         this.application=application;
@@ -39,6 +175,8 @@ final class WorkbenchReceiver implements AutoCloseable {
 
     View view() {return view;}
     SunshinePrivacy.View privacyView(){return privacy.view();}
+    private volatile boolean receivingStream;
+    boolean receivingStream(){return receivingStream;}
     boolean capturing(){
         try{return backend.probePhysicalCapture().get(2,TimeUnit.SECONDS)!=null;}
         catch(Exception unavailable){return false;}
@@ -47,7 +185,10 @@ final class WorkbenchReceiver implements AutoCloseable {
     synchronized void refresh(String scope, AccountPeers peers, FileTransfers transfers) {
         if (!peers.receiving()) return;
         if (target==null || target.peers()!=peers) {
-            target=new Target(scope,peers,transfers);
+            var history=new ControlPairHistory(accountDirectory,scope,SunshineSecretStore.windows());
+            peers.controlHistory(history);
+            peers.screenRequest(this::requestTabletScreen);
+            target=new Target(scope,peers,transfers,history);
             view=new View(true,false,false,"正在启动本机接收服务…",47989,List.of(),List.of());
         }
         if (refreshing) return;
@@ -71,18 +212,26 @@ final class WorkbenchReceiver implements AutoCloseable {
         if (owner!=target) return;
         int port=instance==null?47989:instance.port();
         owner.peers().advertise(port, online?hostFingerprint:null);
+        owner.peers().pairedSenders(online && clients!=null ? clients.clients() : List.of());
         view=new View(false,online,backend.status().managedProcessAlive(),message,port,
                 clients==null?List.of():clients.pending().stream().map(p->Map.of("id",p.id(),"name",p.name())).toList(),
                 clients==null?List.of():clients.clients().stream().map(p->Map.of("id",p.id(),"name",p.name())).toList());
     }
 
     private void probe(Target owner)throws Exception {
+        if(!checkedDriver) {
+            driverReady=VirtualDisplayPackage.detect()==VirtualDisplayPackage.State.REVIEWED;
+            checkedDriver=true;
+        }
         long now=System.currentTimeMillis();
         var peers=owner.peers();
         if (installedOwner!=null && installedOwner!=owner) {
             stopOwned();
             instance=null;
             installedOwner=null;
+        }
+        if (screen!=null && (!backend.status().managedProcessAlive() || !screen.target().isLive())) {
+            closeScreen(owner);
         }
         if (!backend.status().managedProcessAlive()) {
             hostFingerprint=null;
@@ -120,8 +269,16 @@ final class WorkbenchReceiver implements AutoCloseable {
             publish(owner,false,"本机接收端口未就绪，正在重试。仍可连接其他设备。",null);
             return;
         }
-        if (backend.probePhysicalCapture().get(2,TimeUnit.SECONDS)!=null && owner.transfers()!=null)
-            owner.transfers().hostActive();
+        boolean streaming=backend.probePhysicalCapture().get(2,TimeUnit.SECONDS)!=null;
+        if (owner==target) receivingStream=streaming;
+        if (streaming && owner.transfers()!=null) owner.transfers().hostActive();
+        if (screen!=null && screenTimeout.expired(streaming,System.nanoTime())) {
+            if (new SunshineAdminClient(SunshineSecretStore.windows()).physicalCapture(instance)==null) {
+                closeScreen(owner);
+                return;
+            }
+            screenTimeout.expired(true,System.nanoTime());
+        }
         if (owner!=target) return;
         var pick=backend.canvasPick();
         if (pick!=null) {
@@ -132,8 +289,15 @@ final class WorkbenchReceiver implements AutoCloseable {
         privacy.authorizeForCurrentCapture();
         var clients=backend.devices().get(4,TimeUnit.SECONDS);
         if (owner!=target) return;
-        approveAccountPairings(peers,clients);
-        publish(owner,true,"已登录 · 本机在线",clients);
+        if(approveAccountPairings(peers,clients,owner.history())){
+            if(owner!=target)return;
+            // The pre-approval snapshot lacks the new control certificate. Use
+            // a fresh local admin response before serving the first file page.
+            clients=backend.devices().get(4,TimeUnit.SECONDS);
+        }
+        if(owner!=target)return;
+        owner.history().observe(clients.clients());
+        publish(owner,true,owner.history().unavailable()?ControlPairHistory.WARNING:"已登录 · 本机在线",clients);
     }
 
     private void revokeClients()throws Exception {
@@ -146,6 +310,8 @@ final class WorkbenchReceiver implements AutoCloseable {
     synchronized void detach(boolean logout) {
         var old=target;
         target=null;
+        receivingStream=false;
+        if(old!=null)old.peers().pairedSenders(List.of());
         view=View.idle("");
         privacy.revoke();
         if (old==null && !logout) return;
@@ -178,6 +344,11 @@ final class WorkbenchReceiver implements AutoCloseable {
     }
 
     private void stopOwned()throws Exception {
+        try { stopCapture(); }
+        finally { releaseScreen(); }
+    }
+
+    private void stopCapture()throws Exception {
         SunshineDisplaySwitch.revokePrivacy(privacy);
         if (backend.status().managedProcessAlive() && backend.stop().get(8,TimeUnit.SECONDS).managedProcessAlive()
                 && backend.forceStop(approval()).get(5,TimeUnit.SECONDS).managedProcessAlive())
@@ -198,7 +369,10 @@ final class WorkbenchReceiver implements AutoCloseable {
                     finally {java.util.Arrays.fill(code,'\0');}
                 }
                 case "decline" -> backend.declinePairing(id).get(5,TimeUnit.SECONDS);
-                case "revoke" -> backend.revoke(id).get(5,TimeUnit.SECONDS);
+                case "revoke" -> {
+                    owner.peers().pairedSenders(List.of());
+                    backend.revoke(id).get(5,TimeUnit.SECONDS);
+                }
                 case "privacy-on" -> {
                     backend.probePhysicalCapture().get(3,TimeUnit.SECONDS);
                     if(!privacy.authorize())throw new IOException("请先建立串流，再授权本次防窥。");
@@ -226,7 +400,8 @@ final class WorkbenchReceiver implements AutoCloseable {
             return true;
         } catch (IOException unavailable) { return false; }
     }
-    private void approveAccountPairings(AccountPeers peers,SunshineAdminClient.Devices clients)throws Exception{
+    private boolean approveAccountPairings(AccountPeers peers,SunshineAdminClient.Devices clients,ControlPairHistory history)throws Exception{
+        boolean changed=false;
         var pending=clients.pending();
         for(var intent:peers.pending())for(var request:pending){
             if(request.address().equals(intent.address())&&request.certificate().equals(intent.certificate())){
@@ -234,9 +409,12 @@ final class WorkbenchReceiver implements AutoCloseable {
                 if(!peers.consumed(intent))continue;char[] pin=intent.pin().toCharArray();
                 try{backend.approvePairing(request.id(),pin,intent.name()).get(15,TimeUnit.SECONDS);}
                 finally{java.util.Arrays.fill(pin,'\0');}
+                history.approved(intent.certificate(),intent.deviceId());
+                changed=true;
                 break;
             }
         }
+        return changed;
     }
 
     private void start(Target owner) throws Exception {
@@ -250,6 +428,9 @@ final class WorkbenchReceiver implements AutoCloseable {
             if (!directory.matches("[a-f0-9-]{36}")) throw new IOException("本机访问记录无效。");
             instance = SunshineManagedProfile.load(profiles.resolve(directory));
         }
+        // A previous helper may have exited while the profile pointed to a
+        // short-lived VDD. Never start capture against a stale display token.
+        restoreDisplay();
         var bundled = SunshineManagedProfile.inspectBuild(application.resolve("Sunshine/jrc-managed-build.json"));
         if (instance == null) {
             var outputs = Win32DisplayTopology.inspect();

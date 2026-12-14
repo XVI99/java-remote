@@ -27,12 +27,14 @@
         <file>RemoteControlCenter.qml</file>
         <file>RemoteViewer.qml</file>
         <file>TransferDropArea.qml</file>
+        <file>TransferPane.qml</file>
         <file>TransferWindow.qml</file>
         <file>Workbench.qml</file>
         <file>WorkbenchSelect.qml</file>
         <file>WorkbenchTheme.qml</file>
         <file>icons/LICENSE</file>
         <file>icons/activity.svg</file>
+        <file>icons/arrow-left.svg</file>
         <file>icons/arrow-right.svg</file>
         <file>icons/check.svg</file>
         <file>icons/chevron-down.svg</file>
@@ -45,7 +47,10 @@
         <file>icons/ellipsis.svg</file>
         <file>icons/eye-off.svg</file>
         <file>icons/eye.svg</file>
+        <file>icons/file.svg</file>
+        <file>icons/folder.svg</file>
         <file>icons/gauge.svg</file>
+        <file>icons/hard-drive.svg</file>
         <file>icons/info.svg</file>
         <file>icons/keyboard.svg</file>
         <file>icons/laptop.svg</file>

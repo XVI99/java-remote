@@ -63,6 +63,7 @@ public:
                     scheduleRoute();
                 }
             } else state = next;
+            observeRate();
             emit metricsChanged();
         });
         connect(&process, &QProcess::readyReadStandardOutput, this, [this] { process.readAllStandardOutput(); });
@@ -126,6 +127,7 @@ public:
         return {{QStringLiteral("latency"),channel.rtt()},{QStringLiteral("jitter"),channel.jitter()},
                 {QStringLiteral("adaptive"),channel.adaptive()},{QStringLiteral("loss"),channel.lossPercent()},
                 {QStringLiteral("ratePermille"),channel.ratePermille()},
+                {QStringLiteral("recovered"),channel.recovered()},{QStringLiteral("congested"),channel.congested()},
                 {QStringLiteral("packets"),channel.packets()},{QStringLiteral("lost"),channel.lost()}};
     }
     Q_INVOKABLE void setContainerMinimized(bool value) {
@@ -133,13 +135,17 @@ public:
         containerMinimized = value;
         emit minimizedChanged();
     }
-    Q_INVOKABLE bool start(const QString& deviceId, bool control) {
+    Q_INVOKABLE void discardRateHistory() {
+        retryRate.clear();
+        trackRate = false;
+    }
+    Q_INVOKABLE bool start(const QString& deviceId, bool control, bool recovery = false) {
         if (running() || restartQueued) return false;
         routeChoice.clear();
         fullFallback = false;
         privacyGuard.stop();
         emit protectionChanged();
-        return launch(deviceId,control);
+        return launch(deviceId,control,recovery);
     }
 private:
     bool shouldSwitch() {
@@ -155,7 +161,21 @@ private:
         // quickly detaching the same tab does not churn the transport.
         routeTimer.start(activeScreen().isEmpty() ? 1500 : 175);
     }
-    bool launch(const QString& deviceId, bool control) {
+    void observeRate() {
+        if (!trackRate || !automatic || stopping || !state.rendered) return;
+        const auto packets = channel.packets();
+        const int sent = channel.sentAdaptiveRate();
+        if (!packets || (packets == observedPackets && sent == observedRate)) return;
+        // A late rate command may follow the last received video packet.
+        // Reusing its timestamp avoids extending the retry window on a stall.
+        if (packets != observedPackets) {
+            observedPackets = packets;
+            lastTrafficAt = StreamPolicy::RetryRate::now();
+        }
+        observedRate = sent;
+        retryRate.observe(lastDevice,channel.rateLimit(),sent,lastTrafficAt);
+    }
+    bool launch(const QString& deviceId, bool control, bool recovery = false) {
         if (running() || deviceId.isEmpty() || deviceId.startsWith('-') || deviceId.size() > 128) return false;
         channel.detach();
         if (!channel.create(control)) return false;
@@ -169,12 +189,17 @@ private:
         watchPending = false;
         finished = false;
         lastDevice = deviceId;
+        trackRate = automatic;
+        observedPackets = 0;
+        observedRate = 0;
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("JRC_WORKBENCH_SESSION_KEY"),channel.key());
         environment.insert(QStringLiteral("JRC_WORKBENCH_SCREEN"),routeChoice);
         environment.insert(QStringLiteral("JRC_WORKBENCH_SHARED_FRAMES"),QStringLiteral("1"));
         environment.insert(QStringLiteral("JRC_WORKBENCH_CONTROL"),control ? QStringLiteral("1") : QStringLiteral("0"));
         environment.insert(QStringLiteral("JRC_WORKBENCH_ADAPTIVE"),automatic ? QStringLiteral("1") : QStringLiteral("0"));
+        environment.insert(QStringLiteral("JRC_WORKBENCH_RETRY_RATE"),
+                           retryRate.forLaunch(deviceId,recovery,automatic,StreamPolicy::RetryRate::now()));
         environment.insert(QStringLiteral("JRC_WORKBENCH_OWNER_PID"),QString::number(QCoreApplication::applicationPid()));
         process.setProcessEnvironment(environment);
         process.setProgram(QCoreApplication::applicationFilePath());
@@ -192,8 +217,20 @@ public:
         emit changed();
         return true;
     }
+    Q_INVOKABLE void observeVideo(int fps, int budgetKbps) {
+        if (!connected()) return;
+        if (fps >= 24 && fps <= 240 && channel.frameRate() != fps) channel.setFrameRate(fps);
+        if (budgetKbps >= 2000 && budgetKbps <= 100000 && liveBitrateSupported() && channel.rateLimit() != budgetKbps) {
+            if (!StreamPolicy::RetryRate::similarBudget(channel.rateLimit(),budgetKbps)) discardRateHistory();
+            channel.setRateLimit(budgetKbps);
+            emit changed();
+        }
+    }
     Q_INVOKABLE bool setLiveBitrate(int kbps, bool enableAutomatic) {
-        return !stopping && channel.requestRate(StreamPolicy::LiveRate::request(liveBitrateLimit(), kbps, enableAutomatic));
+        if (stopping || !channel.requestRate(StreamPolicy::LiveRate::request(liveBitrateLimit(), kbps, enableAutomatic)))
+            return false;
+        if (!enableAutomatic) discardRateHistory();
+        return true;
     }
     Q_INVOKABLE bool requestPrivacy(bool enabled) {
         if (!mayControl() || !channel.send(enabled ? WorkbenchChannel::PrivacyOn : WorkbenchChannel::PrivacyOff)) return false;
@@ -227,6 +264,7 @@ public:
         return true;
     }
     Q_INVOKABLE void stop() {
+        discardRateHistory();
         routeTimer.stop();
         restarting = false;
         ++restartGeneration;
@@ -268,6 +306,9 @@ private:
         poll.stop();
         closeDeadline.stop();
         state = channel.read();
+        const bool retryable = state.interrupted || (state.rendered && process.exitStatus() == QProcess::CrashExit);
+        if (stopping || (state.rendered && !retryable)) discardRateHistory();
+        else if (retryable) observeRate();
         frameSource.bind(QString());
         if (foreign) {
             auto* stale = foreign;
@@ -298,7 +339,6 @@ private:
             });
             return;
         }
-        const bool retryable = state.interrupted || (state.rendered && process.exitStatus() == QProcess::CrashExit);
         emit sessionEnded(state.rendered, !stopping && retryable, state.displaySwitched, error);
     }
     QProcess process;
@@ -316,6 +356,11 @@ private:
     bool containerMinimized = false;
     QWindow* foreign = nullptr;
     QString lastDevice;
+    StreamPolicy::RetryRate retryRate;
+    quint32 observedPackets = 0;
+    qint64 lastTrafficAt = 0;
+    int observedRate = 0;
+    bool trackRate = false;
     bool automatic = false;
     bool restarting = false;
     int restartGeneration = 0;

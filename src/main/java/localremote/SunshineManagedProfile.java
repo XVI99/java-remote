@@ -85,6 +85,16 @@ final class SunshineManagedProfile {
                     "id", "jrc-paced-fixed-physical-display-v1", "sha256", "1d9e58974d7b49f49d0c92141f5e819a9e71a4358ea12331319bc68efd7aec11"))).toList();
     // Independently reviewed builds. Each digest covers sorted relative paths and hashes of all runtime files.
     private static final List<ReviewedRuntime> REVIEWED_RUNTIMES = List.of(
+            new ReviewedRuntime("e22af7aff3cf5c7b01fa71ed24ed4ed86ee920e2b098b09cab786dff6fe4a9c2", EFFECTIVE_GUARD_SHA256,
+                    Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
+                            Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
+                            Map.of("id", "jrc-paired-desktop-services-v1", "sha256", "9c9c591b33c91e20a99315ac96e54272184e321be9adbb465dd07869513ffbc4"),
+                            Map.of("id", "jrc-live-rate-v1", "sha256", "0832993ffa5858f7311e3cde6d8c485fac96dbeeaba718651f91821a6c231988"),
+                            Map.of("id", "jrc-session-access-v1", "sha256", "d78bb6524a6f89b0c3298f56d7567aab1a247b685596985fa89414c61ca89fc9"),
+                            Map.of("id", "jrc-single-display-stream-v1", "sha256", "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"),
+                            Map.of("id", "jrc-live-format-v1", "sha256", "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
+                            Map.of("id", "jrc-clipboard-v2", "sha256", "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
+                            Map.of("id", "jrc-clipboard-formats-v2", "sha256", "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"))).toList()),
             new ReviewedRuntime("c23e0f8a5582edeea7aa8c63825aac83193846b84204185fb14792f163a6394e", EFFECTIVE_GUARD_SHA256,
                     Stream.concat(PACED_RUNTIME_PATCHES.stream(), Stream.of(
                             Map.of("id", DISPLAY_RECONNECT_PATCH_ID, "sha256", "6ca7150f81d738052a9ba08b021e8a37af3de68a4220d746299b34876a0d6919"),
@@ -453,8 +463,8 @@ final class SunshineManagedProfile {
                             &&candidate.targetPath().equals(binding.monitorPath())&&candidate.adapter()!=null
                             &&candidate.adapter().mttVdd()&&candidate.adapter().instanceId().equalsIgnoreCase(binding.instanceId()))
                     .findFirst().orElseThrow(()->invalid("无法确认活动超级屏及其捕获授权。"));
-            if(!Win32DisplayTopology.Mode.QHD_60.matches(output)){
-                throw invalid("超级屏的 2560 × 1440、60 Hz 模式已改变，请重新创建超级屏。");
+            if(!Win32DisplayTopology.Mode.QHD_60.matches(output) && !Win32DisplayTopology.Mode.TABLET_60.matches(output)){
+                throw invalid("超级屏的分辨率或刷新率已改变，请重新创建超级屏。");
             }
         }else requireActiveDisplay(target,instance.supportsCanvas());
         return setting;

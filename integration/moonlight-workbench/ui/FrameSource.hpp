@@ -37,12 +37,21 @@ public:
         sample.start();emit changed();emit frameReady();
     }
     void updateSpecification(quint64 spec,int requestedFps=0){
-        if(!spec||spec==specification||key.isEmpty())return;
+        if (!spec || key.isEmpty()) return;
+        if (spec == specification) {
+            // FPS-only changes reuse the decoder surface and the same IPC generation.
+            if (timingFps != requestedFps) {
+                pacing.stop();
+                timing.reset(timingFps = requestedFps);
+                pull();
+            }
+            return;
+        }
         auto next=FrameStore::attach(FrameStore::name(key,spec));
         if(!next)return;
         stopNotifications();
         store=std::move(next);specification=spec;
-        timing.reset(requestedFps);
+        timing.reset(timingFps = requestedFps);
         clock.start();
         int watchdog=4;
 #ifdef Q_OS_WIN
@@ -178,6 +187,7 @@ private:
     QTimer timer,pacing;
     QElapsedTimer sample,clock;
     FrameTiming timing;
+    int timingFps=0;
     QString key;
     quint64 specification=0,frames=0,sampleFrames=0;
     double fps=0;

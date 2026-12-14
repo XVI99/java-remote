@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import JavaRemoteLocal 1.0
 
 ColumnLayout {
@@ -12,7 +13,7 @@ ColumnLayout {
     property bool active: false
     signal done()
     spacing: 0
-    onActiveChanged: if (!active) { logoutConfirm.close(); revokeConfirm.close() }
+    onActiveChanged: if (!active) { logoutConfirm.close(); revokeConfirm.close(); screenSetup.close(); driverFile.close() }
     // Keep the delegates and keyboard focus when only network statistics change.
     readonly property string pairedSnapshot: active ? JSON.stringify(access.state.paired || []) : "[]"
     readonly property var pairedClients: JSON.parse(pairedSnapshot)
@@ -98,7 +99,90 @@ ColumnLayout {
             Accessible.name: "本机访问地址"
         }
     }
+    readonly property var screenState: pane.access.state.superScreen || ({})
+    readonly property bool screenBusy: pane.access.busy || !!screenState.busy
     Rule { visible: !!pane.access.state.address }
+    JRSettingsRow {
+        theme: pane.theme
+        title: "超级屏"
+        description: pane.screenState.message || "创建独立的虚拟显示器，保留实体屏布局"
+        JRButton {
+            theme: pane.theme
+            text: pane.screenState.busy ? "处理中…" : pane.screenState.active ? "关闭" : "设置"
+            enabled: !pane.screenBusy && (!!pane.screenState.active || !!pane.access.state.online)
+            Accessible.name: pane.screenState.active ? "关闭超级屏" : "设置超级屏"
+            onClicked: screenSetup.open()
+        }
+    }
+    JRDialog {
+        id: screenSetup
+        objectName: "superScreenSetup"
+        theme: pane.theme
+        title: pane.screenState.active ? "关闭超级屏？" : "超级屏"
+        contentItem: ColumnLayout {
+            spacing: pane.theme.space12
+            Note {
+                Layout.fillWidth: true
+                text: pane.screenState.active ? "将断开当前串流，并恢复原来的显示源。"
+                    : "请在连接前开启。此电脑将新增一个独立的扩展桌面，实体屏保持点亮。断开约 1 分钟后自动回收，未连接时保留 10 分钟。"
+            }
+            JRSegmentedControl {
+                id: format
+                theme: pane.theme
+                Layout.fillWidth: true
+                visible: !pane.screenState.active
+                model: ["iPad  4:3", "宽屏  16:9"]
+                currentIndex: 0
+                onActivated: index => currentIndex = index
+                Accessible.name: "超级屏比例"
+            }
+            Note {
+                Layout.fillWidth: true
+                visible: !pane.screenState.active
+                text: (format.currentIndex === 0 ? "1920 × 1440" : "2560 × 1440") + "  ·  60 Hz" + (format.currentIndex === 0 ? "。必要时临时提供 4:3 驱动配置，不覆盖已有设置。" : "")
+            }
+            Note {
+                visible: !pane.screenState.active && !pane.screenState.ready
+                Layout.fillWidth: true
+                text: "首次使用请导入 MttVDD 26.12.3 x64 驱动 ZIP。文件会先校验，导入和创建时需确认 Windows 管理员提示。"
+            }
+            Note {
+                Layout.fillWidth: true
+                visible: !!pane.screenState.message
+                text: pane.screenState.message || ""
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: pane.theme.space8
+                JRButton {
+                    theme: pane.theme
+                    text: "取消"
+                    onClicked: screenSetup.close()
+                }
+                JRButton {
+                    theme: pane.theme
+                    text: "导入驱动"
+                    visible: !pane.screenState.active && !pane.screenState.ready
+                    enabled: !pane.screenBusy
+                    onClicked: driverFile.open()
+                }
+                JRButton {
+                    theme: pane.theme
+                    text: pane.screenState.active ? "关闭超级屏" : "开启"
+                    enabled: !pane.screenBusy && (!!pane.screenState.active || !!pane.screenState.ready)
+                    onClicked: if (pane.access.request({command: pane.screenState.active ? "screen-off" : "screen-on",
+                                 mode: format.currentIndex === 0 ? "tablet" : "wide"})) screenSetup.close()
+                }
+            }
+        }
+    }
+    Dialogs.FileDialog {
+        id: driverFile
+        title: "导入 MttVDD 26.12.3 x64"
+        nameFilters: ["MttVDD (*.zip)"]
+        onAccepted: if (pane.active && !pane.screenBusy)
+            pane.access.request({command: "screen-driver", archive: selectedFile.toString()})
+    }
     JRSettingsRow {
         theme: pane.theme
         visible: !!pane.access.state.privacy && !!pane.access.state.online

@@ -1,4 +1,5 @@
 package localremote;
+import java.nio.file.Path;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -107,10 +108,33 @@ public final class AccountPeersTest {
                     while(!Boolean.TRUE.equals(first.view().get(0).get("online"))&&System.nanoTime()<deadline)Thread.sleep(20);
                     check(Boolean.TRUE.equals(first.view().get(0).get("online")),"known peers do not wait for Tailscale enumeration");
                 } finally { release.countDown(); }
+                first.refreshDiscovery();
+                var captured=new java.util.concurrent.LinkedBlockingQueue<String>();
+                var otherApp=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),1);
+                String unrelated="100.64.2.14";
+                otherApp.createContext("/",exchange->{
+                    try(exchange){
+                        captured.add(exchange.getRequestURI().getPath()+" "+new String(exchange.getRequestBody().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+                        exchange.sendResponseHeaders(403,-1);
+                    }
+                });
+                otherApp.start();
+                try{
+                    ports.put(unrelated,otherApp.getAddress().getPort());
+                    first.discover(List.of(left,unrelated,bad,right,unrelated));
+                    check("/v1/hello {}".equals(captured.poll(4,java.util.concurrent.TimeUnit.SECONDS)),
+                            "automatic contact reveals no machine name, list or paths to unrelated apps");
+                    long until=System.nanoTime()+4_000_000_000L;
+                    while(first.syncing() && System.nanoTime()<until)Thread.sleep(10);
+                    check(!first.syncing()&&captured.isEmpty()&&first.view().size()==1,
+                            "snapshot ignores self, duplicate and foreign candidates");
+                    check(first.fileChallenges().get(rightId)!=null,"boot sync provides the verified file challenge");
+                }finally{otherApp.stop(0);}
                 first.add(right);
                 check(first.view().size()==1&&Boolean.TRUE.equals(first.view().get(0).get("online")),"HTTP peer online with four-day clock difference");
                 second.add(left);
                 check(second.view().size()==1&&Boolean.TRUE.equals(second.view().get(0).get("online")),"HTTP reverse sync works with clock difference");
+                checkSignedUpdate(leftDir.toRealPath(),rightDir.toRealPath(),first,second,right);
                 var device=first.preparePair(right,"4".repeat(64),"1234");
                 check(device.address().equals(right)&&device.certificate().equals("2".repeat(64)),"HTTP pair returns authenticated target certificate");
                 var pending=second.pending();
@@ -185,4 +209,41 @@ public final class AccountPeersTest {
     }
 
     static void check(boolean condition,String reason){checks++;if(!condition)throw new AssertionError(reason);}
+
+    private static void checkSignedUpdate(Path local,Path remote,AccountPeers first,AccountPeers second,String address)throws Exception {
+        var keys=java.security.KeyPairGenerator.getInstance("RSA");
+        keys.initialize(3072);
+        var pair=keys.generateKeyPair();
+        var old=Files.writeString(local.resolve("portable.test"),"initial");
+        var data=new byte[DeviceUpdates.BLOCK*2+9];
+        new java.util.Random(42).nextBytes(data);
+        var source=Files.write(remote.resolve("published.test"),data);
+        var catalog=remote.resolve("windows.json");
+        String digest=SunshineManagedProfile.digest(source);
+        var meta=new DeviceUpdates.Release("20260101010203",data.length,digest,"");
+        var signer=java.security.Signature.getInstance("SHA256withRSA");
+        signer.initSign(pair.getPrivate());signer.update(meta.body());
+        var entry=new DeviceUpdates.Release(meta.version(),meta.length(),digest,java.util.Base64.getEncoder().encodeToString(signer.sign()));
+        Files.writeString(catalog,Json.stringify(entry.json()));
+        try(var host=new DeviceUpdates(source,catalog,digest,meta.version(),pair.getPublic());
+            var client=new DeviceUpdates(old,local.resolve("absent"),SunshineManagedProfile.digest(old),"20250101010203",pair.getPublic())){
+            first.updateChannel(client);second.updateChannel(host);
+            client.observe(address,new DeviceUpdates.Release("20270101010203",meta.length(),digest,entry.signature()).json());
+            host.observe(address,entry.json());
+            check(!client.view().containsKey("digest")&&!host.view().containsKey("digest"),"tampered or equal release rejected");
+            host.refresh();
+            for(int n=0;n<50&&!client.view().containsKey("digest");n++){first.add(address);Thread.sleep(20);}
+            check(digest.equals(client.view().get("digest"))&&Files.readString(old).equals("initial"),"no download on discovery");
+            try {client.confirm("0".repeat(64),first::updateBlock);throw new AssertionError("wrong selection");}
+            catch(java.io.IOException expected){}
+            client.confirm(digest,(peer,hash,offset)->java.util.Base64.getEncoder().encodeToString(
+                    new byte[(int)Math.min(DeviceUpdates.BLOCK,data.length-offset)]));
+            for(int n=0;n<300&&Boolean.TRUE.equals(client.view().get("busy"));n++)Thread.sleep(20);
+            check(Files.readString(old).equals("initial"),"corrupt download preserves original");
+            client.confirm(digest,first::updateBlock);
+            for(int n=0;n<300&&Boolean.TRUE.equals(client.view().get("busy"));n++)Thread.sleep(20);
+            check(Boolean.TRUE.equals(client.view().get("installed"))&&java.util.Arrays.equals(Files.readAllBytes(old),data),
+                    "signed, confirmed multi-block update over account loopback");
+        } finally {first.updateChannel(null);second.updateChannel(null);}
+    }
 }

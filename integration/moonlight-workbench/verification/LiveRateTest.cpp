@@ -1,5 +1,7 @@
 // Standalone Qt Core test. No host, stream, display or account required.
 #include "../ui/FrameTiming.hpp"
+#include "../ui/TextSyncPolicy.hpp"
+#include "../ui/LiveFormat.hpp"
 #include "../ui/StreamPolicy.hpp"
 #include "../ui/WorkbenchChannel.hpp"
 #include <QCoreApplication>
@@ -9,6 +11,55 @@
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    PasteGuard paste;
+    paste.begin(23);
+    CHECK(!paste.upload(23)); // no implicit pre-session upload
+    CHECK(paste.request(23)==PasteGuard::Action::Wait && paste.upload(23));
+    paste.cancel(23);
+    CHECK(!paste.upload(23));
+    paste.reset(23);
+    CHECK(paste.request(23)==PasteGuard::Action::Forward);
+    CHECK(paste.request(24)==PasteGuard::Action::Wait && paste.pending(24));
+    CHECK(!paste.pending(25));
+    paste.skipped(24);
+    CHECK(!paste.upload(24));
+    CHECK(paste.request(24)==PasteGuard::Action::Wait && paste.upload(24));
+    paste.remoteCopy(24);
+    CHECK(paste.preferRemote(24) && !paste.preferRemote(25));
+    CHECK(paste.request(24)==PasteGuard::Action::Forward);
+    CHECK(paste.request(25)==PasteGuard::Action::Wait);
+    paste.reset(25);
+    CHECK(!paste.pending(25) && paste.request(25)==PasteGuard::Action::Forward);
+
+    LiveFormat format;
+    QJsonObject report {{"epoch","18446744073709551234"},{"serial","0"},
+                        {"width",2560},{"height",1440},{"fps",60},{"pending",false},{"rejected",false}};
+    CHECK(!format.queue(720,30,{},{}));
+    CHECK(!format.observe(report) && format.status().value("supported").toBool());
+    CHECK(!format.queue(720,25,{},{}));
+    CHECK(!format.queue(2160,60,{},{}));
+    CHECK(!format.queue(1080,60,{},"unknown"));
+    CHECK(format.queue(1080,30,{},{}) && format.queue(720,90,{},{},12000));
+    const auto command = format.take();
+    CHECK(command.value("autoKbps")==12000);
+    CHECK(command.value("width")==1280 && command.value("height")==720 && command.value("fps")==90);
+    CHECK(!format.observe(report) && format.pending());
+    report["pending"]=true; report["serial"]="1";
+    CHECK(!format.observe(report) && format.pending());
+    CHECK(format.queue(1440,60,{},{}) && format.take().isEmpty());
+    report["pending"]=false; report["width"]=1280; report["height"]=720; report["fps"]=90;
+    report["budgetKbps"]=12000;
+    CHECK(format.observe(report).fps==90 && format.pending());
+    CHECK(format.status().value("budgetKbps").toInt()==12000);
+    CHECK(format.status().value("height").toInt()==1440);
+    report["epoch"]="42";
+    CHECK(!format.observe(report) && !format.pending());
+    CHECK(format.queue(720,30,{},{}) && !format.take().isEmpty());
+    report["serial"]="2"; report["rejected"]=true;
+    CHECK(!format.observe(report) && !format.pending());
+    CHECK(format.status().value("actualFps")==90);
+    report["serial"]="1"; report["fps"]=30;
+    CHECK(!format.observe(report) && format.status().value("actualFps")==90);
     FrameTiming pace;
     for (int fps : {24, 30, 60, 90, 120, 144, 240}) {
         pace.reset(fps);
@@ -124,6 +175,15 @@ int main(int argc, char** argv) {
     rate.markSent(25000);
     CHECK(!rate.update(30000, automatic, 1792 + 9, 15, 2));
     CHECK(rate.ratio() == 650);
+    LiveRate fixedMonitor(false);
+    CHECK(!fixedMonitor.update(3000,0,256,20,2,3000,0,0));
+    CHECK(!fixedMonitor.update(4000,0,256,20,2,4200,80,6));
+    CHECK(fixedMonitor.congested(4000) && fixedMonitor.ratio()==1000);
+    CHECK(fixedMonitor.loss(4000)==0 && fixedMonitor.loss(11000)==-1);
+    CHECK(!fixedMonitor.congested(11000));
+    viewer.telemetry(25,2,4200,6,80);
+    viewer.rateTelemetry(false,0,1000,true);
+    CHECK(owner.recovered()==80 && owner.lost()==6 && owner.congested());
     StreamPolicy::AdaptiveRate path;
     for (int i=1; i<=50; ++i) {
         path.sample(i*3000, i<<8, i<=10 ? 15 : 70+i%3, 2);
@@ -135,7 +195,7 @@ int main(int argc, char** argv) {
         path.sample(i*3000, i<<8, 100 + 15*(i-51), 3);
         low = qMin(low,path.ratio());
     }
-    CHECK(low>=800 && path.ratio()==800); // growing queue never becomes a clear sample
+    CHECK(low>=200 && low<=650 && path.ratio()==low); // growing queue is not a stable path
     for (int i=76; i<=95; ++i) path.sample(i*3000, (i<<8)+5, 180, 25);
     CHECK(path.ratio()==200);
     path.sample(330000,96<<8,80,1);
@@ -145,6 +205,6 @@ int main(int argc, char** argv) {
     CHECK(owner.send(WorkbenchChannel::Close));
     CHECK(!owner.requestRate(automatic));
     CHECK(viewer.take() == WorkbenchChannel::Close);
-    std::puts("PASS frame pacing, live bitrate limits, shared control, cooldown, retries, manual/auto transitions");
+    std::puts("PASS live format, paste guard, frame pacing, live bitrate limits, shared control, cooldown, retries, manual/auto transitions");
     return 0;
 }

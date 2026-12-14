@@ -38,7 +38,9 @@ final class AccountDevices {
         }
     }
     private final Map<String,Device> devices=new LinkedHashMap<>();
-    private final Map<String,Long> verified=new LinkedHashMap<>();
+    // Direct-only capabilities expire with presence. Never persist them or relay them through device gossip.
+    private record Presence(long seen,String inbox,boolean tabletFiles,String share) {}
+    private final Map<String,Presence> verified=new LinkedHashMap<>();
     private final Path file;
     private final String binding;
     private final SunshineSecretStore secrets;
@@ -118,6 +120,15 @@ final class AccountDevices {
         return direct(device,now,false);
     }
     synchronized boolean direct(Device device,long now,boolean restore) {
+        return direct(device,now,restore,null);
+    }
+    synchronized boolean direct(Device device,long now,boolean restore,Object inbox) {
+        return direct(device,now,restore,inbox,false);
+    }
+    synchronized boolean direct(Device device,long now,boolean restore,Object inbox,boolean tablet) {
+        return direct(device,now,restore,inbox,tablet,null);
+    }
+    synchronized boolean direct(Device device,long now,boolean restore,Object inbox,boolean tablet,Object share) {
         if (device.id().equals(self) || device.removed()) return false;
         var old=devices.get(device.id());
         if (old!=null && old.removed() && !restore) return false;
@@ -127,7 +138,14 @@ final class AccountDevices {
         // A reused Tailscale address does not authenticate a former device.
         verified.keySet().removeIf(id->!id.equals(device.id()) && devices.get(id).address().equals(device.address()));
         devices.put(device.id(),device.updated(now,false,revision));
-        verified.put(device.id(),now);
+        String approved=(device.files() || tablet) && inbox instanceof String token && (TransferInboxes.customToken(token)
+                || TransferInboxes.DEFAULT.equals(token) || token.equals("unavailable")) ? token : "";
+        boolean receiving=tablet && !device.host() && !device.files() && !approved.isEmpty();
+        // An iPad share is a foreground lease for this peer only. It is never
+        // persisted, forwarded in gossip, or returned to QML as a token.
+        String lease=receiving && !approved.equals("unavailable") && share instanceof String uuid &&
+                uuid.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}") ? uuid : "";
+        verified.put(device.id(),new Presence(now,approved,receiving,lease));
         return true;
     }
     synchronized List<Map<String,Object>> gossip() {
@@ -138,16 +156,24 @@ final class AccountDevices {
         return rows.stream().limit(LIMIT).map(Device::json).toList();
     }
     private boolean online(String id,long now) {
-        Long last=verified.get(id);
+        var last=verified.get(id);
         if (last==null) return false;
-        if (now>=last && now-last<ONLINE_MILLIS) return true;
+        if (now>=last.seen() && now-last.seen()<ONLINE_MILLIS) return true;
         verified.remove(id);
         return false;
     }
     synchronized List<Map<String,Object>> view(long now) {
         return devices.values().stream().filter(d->!d.removed()).map(device->{
             Map<String,Object> row=new LinkedHashMap<>(device.json());
-            row.put("online",online(device.id(),now));
+            boolean live=online(device.id(),now);
+            row.put("online",live);
+            if (live) {
+                var presence=verified.get(device.id());
+                var token=presence.inbox();
+                if (presence.tabletFiles()) row.put("tabletFiles",true);
+                if (!presence.share().isEmpty()) row.put("tabletShare",true);
+                if (!token.isEmpty()) row.put("fileInbox",token);
+            }
             return row;
         }).toList();
     }
@@ -176,11 +202,47 @@ final class AccountDevices {
         var device=devices.get(id);
         return device!=null && !device.removed() && device.address().equals(address) && online(id,now);
     }
+    // After a restart the stored device record may already exist while
+    // direct presence still requires a fresh, signed two-way exchange.
+    static final class TransferPending extends IOException {
+        TransferPending(){super("正在等待设备重新验证上线。");}
+    }
+    static final class TransferDenied extends IOException {
+        TransferDenied(String reason){super(reason);}
+    }
+    synchronized void retainTabletReceivers(java.util.Set<String> paired){
+        verified.replaceAll((id,presence)->{
+            if(!presence.tabletFiles())return presence;
+            var device=devices.get(id);
+            return device!=null && paired.contains(device.certificate()) ? presence : new Presence(presence.seen(),"",false,"");
+        });
+    }
+    synchronized String tabletShare(Device sender,long now)throws IOException{
+        tabletInbox(sender,now);
+        String share=verified.get(sender.id()).share();
+        if(share.isEmpty())throw new TransferDenied("请在 iPad 收件箱中将目录共享给此电脑。");
+        return share;
+    }
+    synchronized String tabletInbox(Device sender,long now)throws IOException{
+        var device=fileSource(sender.address(),sender.id(),now);
+        var presence=verified.get(device.id());
+        if(!device.certificate().equals(sender.certificate())||!presence.tabletFiles())
+            throw new TransferDenied("请保持已配对 iPad 应用在前台运行。");
+        return presence.inbox();
+    }
     synchronized Device transferPeer(String address,String id,long now)throws IOException {
+        var device=fileSource(address,id,now);
+        if (!device.files()) throw new TransferDenied("对方设备未提供文件接收服务。");
+        return device;
+    }
+    // Tablets use a foreground pull queue and never expose a file listener.
+    synchronized Device fileSource(String address,String id,long now)throws IOException {
         var device=devices.get(id);
-        if (!authenticated(id,address,now))
-            throw new IOException("需要已验证的在线账号设备。");
-        if (!device.files()) throw new IOException("对方设备未提供文件接收服务。");
+        if (!authenticated(id,address,now)) {
+            if (device!=null && !device.removed() && device.files() && device.address().equals(address))
+                throw new TransferPending();
+            throw new TransferDenied("需要已验证的在线账号设备。");
+        }
         return device;
     }
     synchronized void save()throws IOException{

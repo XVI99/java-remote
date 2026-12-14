@@ -100,9 +100,15 @@ internal static class PortableLauncher
             try
             {
                 string app = Prepare();
-                Process.Start(new ProcessStartInfo(Path.Combine(app, "giantsRemote.exe")) {
+                var launch = new ProcessStartInfo(Path.Combine(app, "giantsRemote.exe")) {
                     WorkingDirectory = app, UseShellExecute = false
-                });
+                };
+                // Allow a confirmed update to replace only the originally launched portable file.
+                string original = Application.ExecutablePath;
+                launch.EnvironmentVariables["GIANTSREMOTE_PORTABLE"] = original;
+                using (var stream = File.OpenRead(original))
+                    launch.EnvironmentVariables["GIANTSREMOTE_ORIGINAL"] = Digest(stream);
+                Process.Start(launch);
                 return;
             }
             catch (IOException)

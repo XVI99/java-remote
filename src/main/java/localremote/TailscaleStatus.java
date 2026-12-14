@@ -46,12 +46,22 @@ final class TailscaleStatus {
 
     private record Service(int state, Path cli, boolean known) {}
     private static final int MAX_STATUS = 64 * 1024;
+    private static final int MAX_SNAPSHOT = 2 * 1024 * 1024;
+
+    /** Only ephemeral IPv4 candidates leave the parser. No tailnet account names or DNS data. */
+    record Snapshot(Result local,List<String> peers) {
+        Snapshot(Result local){this(local,List.of());}
+        Snapshot { peers=List.copyOf(peers); }
+    }
     private static final Pattern SERVICE_COMMAND = Pattern.compile("^(?:\"([^\"]+)\"|(.+?\\.exe))(?:\\s.*)?$", Pattern.CASE_INSENSITIVE);
 
     private TailscaleStatus() {}
 
-    static Result detect() {
-        if (!NativeDisplays.supportsPlatform()) return state(State.UNKNOWN);
+    static Result detect() { return detect(false).local(); }
+    static Snapshot snapshot() { return detect(true); }
+
+    private static Snapshot detect(boolean includePeers) {
+        if (!NativeDisplays.supportsPlatform()) return new Snapshot(state(State.UNKNOWN));
         try {
             Service service = readService();
             Path cli = service.cli();
@@ -59,77 +69,65 @@ final class TailscaleStatus {
                 String programs = System.getenv("ProgramFiles");
                 if (programs != null) cli = localClient(Path.of(programs, "Tailscale", "tailscale.exe"));
             }
-            if (service.state() == 1) return state(State.STOPPED); // SERVICE_STOPPED
-            if (service.state() == 2) return state(State.STARTING); // SERVICE_START_PENDING
-            if (cli == null) return state(service.known() && service.state() == 0 ? State.NOT_INSTALLED : State.UNKNOWN);
-            return readStatus(cli);
+            if (service.state() == 1) return new Snapshot(state(State.STOPPED));
+            if (service.state() == 2) return new Snapshot(state(State.STARTING));
+            if (cli == null) return new Snapshot(state(service.known() && service.state() == 0 ? State.NOT_INSTALLED : State.UNKNOWN));
+            var result=readStatus(cli,includePeers);
+            // Even on an unusually large tailnet, do not take a working host
+            // offline merely because the list of candidates was too large.
+            return includePeers && result.local().state()==State.UNKNOWN && !Thread.currentThread().isInterrupted()
+                    ? readStatus(cli,false) : result;
         } catch (IOException | RuntimeException | LinkageError unavailable) {
-            return state(State.UNKNOWN);
+            return new Snapshot(state(State.UNKNOWN));
         }
     }
 
-    static List<String> peers() {
-        if(!NativeDisplays.supportsPlatform())return List.of();
-        try {
-            Path cli=readService().cli();
-            if(cli==null&&System.getenv("ProgramFiles")!=null)cli=localClient(Path.of(System.getenv("ProgramFiles"),"Tailscale","tailscale.exe"));
-            if(cli==null)return List.of();
-            Process process=new ProcessBuilder(cli.toString(),"status","--json","--peers=true")
-                    .directory(cli.getParent().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            var output=new FutureTask<>(()->{try(var stream=process.getInputStream()){return stream.readNBytes(2*1024*1024+1);}});
-            WorkerBridge.daemon("tailscale-peers-output").newThread(output).start();
-            try {
-                if(!process.waitFor(3,TimeUnit.SECONDS)||process.exitValue()!=0)return List.of();
-                byte[] bytes=output.get(1,TimeUnit.SECONDS);
-                return bytes.length>2*1024*1024?List.of():parsePeers(new String(bytes,StandardCharsets.UTF_8));
-            }finally{if(process.isAlive())process.destroyForcibly();output.cancel(true);}
-        }catch(InterruptedException interrupted){Thread.currentThread().interrupt();return List.of();}
-        catch(Exception|LinkageError unavailable){return List.of();}
-    }
-
     static List<String> parsePeers(String response) {
-        try {
-            var data=Json.object(response);
-            if(!"Running".equals(data.get("BackendState"))||!(data.get("Peer") instanceof Map<?,?> peers))return List.of();
-            var addresses=new java.util.LinkedHashSet<String>();
-            for(var value:peers.values())if(value instanceof Map<?,?> peer&&Boolean.TRUE.equals(peer.get("Online"))
-                    &&peer.get("TailscaleIPs") instanceof List<?> ips){
-                for(var ip:ips)if(ip instanceof String address&&AccountDevices.tailscale(address)&&addresses.size()<256)addresses.add(address);
-            }
-            return List.copyOf(addresses);
-        }catch(IllegalArgumentException invalid){return List.of();}
+        try { return addresses(Json.object(response)); }
+        catch(IllegalArgumentException invalid){return List.of();}
     }
 
-    private static Result readStatus(Path cli) throws IOException {
-        Process process = new ProcessBuilder(cli.toString(), "status", "--json", "--peers=false")
+    private static List<String> addresses(Map<String,Object> data) {
+        if(!"Running".equals(data.get("BackendState"))||!(data.get("Peer") instanceof Map<?,?> peers))return List.of();
+        var addresses=new java.util.LinkedHashSet<String>();
+        for(var value:peers.values())if(value instanceof Map<?,?> peer&&Boolean.TRUE.equals(peer.get("Online"))
+                &&peer.get("TailscaleIPs") instanceof List<?> ips){
+            for(var ip:ips)if(ip instanceof String address&&AccountDevices.tailscale(address)&&addresses.size()<256)addresses.add(address);
+        }
+        return List.copyOf(addresses);
+    }
+
+    private static Snapshot readStatus(Path cli, boolean includePeers) throws IOException {
+        int limit=includePeers?MAX_SNAPSHOT:MAX_STATUS;
+        Process process = new ProcessBuilder(cli.toString(), "status", "--json", "--peers="+includePeers)
                 .directory(cli.getParent().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         var output = new FutureTask<>(() -> {
-            try (var stdout = process.getInputStream()) {
-                return stdout.readNBytes(MAX_STATUS + 1);
-            }
+            try (var stdout = process.getInputStream()) {return stdout.readNBytes(limit + 1);}
         });
         WorkerBridge.daemon("tailscale-status-output").newThread(output).start();
         try {
-            if (!process.waitFor(3, TimeUnit.SECONDS) || process.exitValue() != 0) return state(State.UNKNOWN);
+            if (!process.waitFor(3, TimeUnit.SECONDS) || process.exitValue() != 0) return new Snapshot(state(State.UNKNOWN));
             byte[] bytes = output.get(1, TimeUnit.SECONDS);
-            if (bytes.length > MAX_STATUS) return state(State.UNKNOWN);
-            return parse(new String(bytes, StandardCharsets.UTF_8), DesktopLauncher.findTailscaleAddress());
+            if (bytes.length > limit) return new Snapshot(state(State.UNKNOWN));
+            return parseSnapshot(new String(bytes, StandardCharsets.UTF_8), DesktopLauncher.findTailscaleAddress());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return state(State.UNKNOWN);
+            return new Snapshot(state(State.UNKNOWN));
         } catch (ExecutionException | TimeoutException failed) {
-            return state(State.UNKNOWN);
+            return new Snapshot(state(State.UNKNOWN));
         } finally {
             if (process.isAlive()) process.destroyForcibly();
             output.cancel(true);
         }
     }
 
-    static Result parse(String response, String localAddress) {
+    static Result parse(String response, String localAddress) {return parseSnapshot(response,localAddress).local();}
+
+    static Snapshot parseSnapshot(String response,String localAddress) {
         try {
             Map<String, Object> data = Json.object(response);
-            if (!(data.get("BackendState") instanceof String backend)) return state(State.UNKNOWN);
-            return switch (backend) {
+            if (!(data.get("BackendState") instanceof String backend)) return new Snapshot(state(State.UNKNOWN));
+            var local=switch (backend) {
                 case "Running" -> new Result(State.CONNECTED,
                         localAddress != null && data.get("TailscaleIPs") instanceof List<?> addresses
                                 && addresses.contains(localAddress) ? localAddress : null);
@@ -139,8 +137,10 @@ final class TailscaleStatus {
                 case "Starting" -> state(State.STARTING);
                 default -> state(State.UNKNOWN);
             };
+            return new Snapshot(local,local.address()==null?List.of():addresses(data).stream()
+                    .filter(ip->!ip.equals(local.address())).toList());
         } catch (IllegalArgumentException invalid) {
-            return state(State.UNKNOWN);
+            return new Snapshot(state(State.UNKNOWN));
         }
     }
 

@@ -111,7 +111,10 @@ static BOOL JRCInteger(id value, long long minimum, long long maximum) {
 }
 
 static BOOL JRCDevice(id row) {
-    if (![row isKindOfClass:NSDictionary.class]) return NO;
+    // Inbox capabilities are direct-response metadata only. Never persist
+    // or relay one nested in a device record.
+    if (![row isKindOfClass:NSDictionary.class] || row[@"fileInbox"] || row[@"tabletFiles"] || row[@"tabletShare"] ||
+        row[@"fileChallenge"] || row[@"controlPem"] || row[@"controlProof"]) return NO;
     NSString *name = row[@"name"];
     return JRCMatches(row[@"id"], @"\\A[a-f0-9-]{36}\\z") && [[NSUUID alloc] initWithUUIDString:row[@"id"]] &&
            [name isKindOfClass:NSString.class] && [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length &&
@@ -157,6 +160,16 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
     return rows;
 }
 
+static NSURLSessionConfiguration *JRCAccountOptions(void) {
+    NSURLSessionConfiguration *options = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    options.URLCache = nil;
+    options.URLCredentialStorage = nil;
+    options.HTTPCookieStorage = nil;
+    options.connectionProxyDictionary = @{@"HTTPEnable": @NO, @"HTTPSEnable": @NO, @"SOCKSEnable": @NO,
+                                          @"ProxyAutoConfigEnable": @NO, @"ProxyAutoDiscoveryEnable": @NO};
+    return options;
+}
+
 // One ephemeral session per request, with an enforced streaming size bound.
 // Reject redirects, cookies, proxying and authentication prompts.
 @interface JRCAccountReply : NSObject <NSURLSessionDataDelegate>
@@ -169,14 +182,12 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
 
 @implementation JRCAccountReply
 - (BOOL)send:(NSURLRequest *)request {
+    if (!JRCSource(request.URL.host)) return NO;
+    _valid = NO;
+    _response = nil;
     _finished = dispatch_semaphore_create(0);
     _body = [NSMutableData data];
-    NSURLSessionConfiguration *options = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    options.URLCache = nil;
-    options.URLCredentialStorage = nil;
-    options.HTTPCookieStorage = nil;
-    options.connectionProxyDictionary = @{@"HTTPEnable": @NO, @"HTTPSEnable": @NO, @"SOCKSEnable": @NO,
-                                          @"ProxyAutoConfigEnable": @NO, @"ProxyAutoDiscoveryEnable": @NO};
+    NSURLSessionConfiguration *options = JRCAccountOptions();
     options.timeoutIntervalForResource = 5;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:options delegate:self delegateQueue:nil];
     [[session dataTaskWithRequest:request] resume];
@@ -220,8 +231,18 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
 @property(nonatomic, copy, readonly) NSString *deviceID;
 @property(nonatomic, copy, readonly) NSString *fingerprint;
 @property(nonatomic, copy, readonly) NSData *key;
+@property(nonatomic, copy, readonly) NSData *publicCertificate;
+@property(nonatomic, readonly) NSCache *fileChallenges;
+@property(nonatomic, readonly) NSCache *fileProofs;
+@property(atomic, copy) NSString *fileInbox; // opaque route, nil when not receiving
+@property(atomic, copy) NSDictionary *fileShare; // one ephemeral address + nonce, never a path
 - (instancetype)initWithName:(NSString *)name key:(NSData *)key certificate:(NSData *)certificate;
+- (NSDictionary *)discover:(NSString *)address devices:(NSArray *)rows verifiedAt:(NSDate *)stamp
+                 previous:(NSDictionary *)peer certificate:(NSData *)certificate manual:(BOOL)manual
+                    error:(NSString **)message;
 - (NSDictionary *)exchange:(NSString *)address devices:(NSArray *)devices pin:(NSString *)pin error:(NSString **)message;
+- (NSDictionary *)exchange:(NSString *)address devices:(NSArray *)devices pin:(NSString *)pin
+                 receiving:(BOOL)receiving error:(NSString **)message;
 @end
 
 @implementation JRCAccount
@@ -233,7 +254,12 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
     _name = [name copy];
     _key = [key copy];
     _slot = [@"devices-" stringByAppendingString:JRCSign(_key, @"local-account-scope-v1", @"")];
+    _publicCertificate = [certificate copy];
     _fingerprint = JRCDigest(certificate);
+    _fileChallenges = [NSCache new];
+    _fileProofs = [NSCache new];
+    _fileChallenges.countLimit = 96;
+    _fileProofs.countLimit = 16;
     // Stable across restarts, different for each account on the same iPad.
     NSString *identity = JRCSign(_key, @"ipad-device-v1", _fingerprint);
     _deviceID = [NSString stringWithFormat:@"%@-%@-%@-%@-%@", [identity substringToIndex:8],
@@ -242,7 +268,49 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
     return self;
 }
 
+// The first probe discloses no device records. A signed hello authenticates
+// the account; only a recent direct sync permits relaying other devices.
+// A legacy host can still be added explicitly, or recognized by its pin.
+- (NSDictionary *)discover:(NSString *)address devices:(NSArray *)rows verifiedAt:(NSDate *)stamp
+                 previous:(NSDictionary *)peer certificate:(NSData *)certificate manual:(BOOL)manual
+                    error:(NSString **)message {
+    if (!JRCSource(address)) {
+        *message = @"请连接 Tailscale，并输入另一台设备的 Tailscale IPv4。";
+        return nil;
+    }
+    BOOL pinned = certificate.length && [peer[@"address"] isEqual:address] && JRCHasHost(peer) &&
+        [JRCDigest(certificate) isEqual:peer[@"certificate"]];
+    NSTimeInterval age = -stamp.timeIntervalSinceNow;
+    BOOL recent = stamp && age >= 0 && age < 18 && [peer[@"address"] isEqual:address];
+    if (!recent) {
+        JRCAccountReply *probe = [JRCAccountReply new];
+        NSDictionary *verified = [self signedExchange:address action:@"hello"
+            body:[@"{}" dataUsingEncoding:NSUTF8StringEncoding] channel:probe timeout:4 error:message];
+        if (!verified) {
+            NSInteger status = probe.response.statusCode;
+            if (status != 403 && status != 404 && status != 405) return nil;
+            if (!manual) {
+                if (!pinned) return nil;
+                JRDesktopClient *client = [[JRDesktopClient alloc] initWithAddress:address
+                    httpsPort:[peer[@"port"] intValue] - 5 serverCert:certificate];
+                BOOL trusted = [client confirmPairing];
+                [client close];
+                if (!trusted) return nil;
+            }
+            *message = nil;
+        }
+    }
+    return [self exchange:address devices:recent ? rows : @[] pin:nil receiving:pinned error:message];
+}
+
 - (NSDictionary *)exchange:(NSString *)address devices:(NSArray *)devices pin:(NSString *)pin error:(NSString **)message {
+    return [self exchange:address devices:devices pin:pin receiving:NO error:message];
+}
+
+// Only a foreground, previously pinned peer gets a pull-only capability.
+// Keep host/files false: this device has no server and accepts no connections.
+- (NSDictionary *)exchange:(NSString *)address devices:(NSArray *)devices pin:(NSString *)pin
+                 receiving:(BOOL)receiving error:(NSString **)message {
     NSString *source = JRCSource(address);
     if (!source) {
         *message = @"请连接 Tailscale，并输入另一台设备的 Tailscale IPv4。";
@@ -252,11 +320,35 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
     NSDictionary *me = @{@"id": _deviceID, @"name": @"iPad", @"address": source, @"port": @47989,
                          @"certificate": _fingerprint, @"host": @NO, @"files": @NO, @"seen": @(JRCNow()), @"revision": @0, @"removed": @NO};
     NSString *action = pin ? @"pair" : @"sync";
+    NSString *route = receiving ? self.fileInbox : nil;
     NSDictionary *payload = pin ? @{@"self": me, @"certificate": _fingerprint, @"pin": pin}
+                                : route ? @{@"self": me, @"devices": devices, @"tabletFiles": @1, @"fileInbox": route}
                                 : @{@"self": me, @"devices": devices};
-    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSDictionary *share = self.fileShare;
+    if (!pin && route && [share[@"address"] isEqual:address] && [share[@"inbox"] isEqual:route]) {
+        NSMutableDictionary *announcement = [payload mutableCopy];
+        announcement[@"tabletShare"] = share[@"token"];
+        payload = announcement;
+    }
+    NSData *body = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
     if (!body || body.length > JRCMaxBody) {
         *message = @"设备列表过大，无法同步。";
+        return nil;
+    }
+    return [self signedExchange:address action:action body:body channel:nil timeout:4 error:message];
+}
+
+// File messages use the same account proofs, signed clock correction and
+// bounded replies. Only their body framing and response schema differ.
+- (NSDictionary *)signedExchange:(NSString *)address action:(NSString *)action body:(NSData *)body
+                         channel:(JRCAccountReply *)channel timeout:(NSTimeInterval)timeout
+                           error:(NSString **)message {
+    BOOL file = [action isEqual:@"file"], hello = [action isEqual:@"hello"];
+    BOOL screen = [action isEqual:@"screen"];
+    if (!JRCTailscale(address) || !(file || hello || screen || [action isEqual:@"sync"] || [action isEqual:@"pair"]) ||
+        (hello && ![body isEqual:[@"{}" dataUsingEncoding:NSUTF8StringEncoding]]) ||
+        !body.length || body.length > JRCMaxBody + (file ? 1024 * 1024 : 0)) {
+        *message = @"请求内容或设备地址无效。";
         return nil;
     }
     NSString *accountID = JRCDigest([_name dataUsingEncoding:NSUTF8StringEncoding]);
@@ -272,13 +364,14 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
         nonce = [[nonce stringByReplacingOccurrencesOfString:@"+" withString:@"-"]
                  stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
         NSString *proof = JRCProof(_key, @"peer-request-v1", address, action, nonce, timestamp, body);
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:4];
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:timeout];
         request.HTTPMethod = @"POST";
         request.HTTPBody = body;
-        request.allHTTPHeaderFields = @{@"Content-Type": @"application/json", @"Cache-Control": @"no-store",
+        request.allHTTPHeaderFields = @{@"Content-Type": file ? @"application/octet-stream" : @"application/json",
+                                        @"Cache-Control": @"no-store",
                                         @"X-JRC-Account": accountID, @"X-JRC-Time": timestamp,
                                         @"X-JRC-Nonce": nonce, @"X-JRC-Proof": proof};
-        JRCAccountReply *reply = [JRCAccountReply new];
+        JRCAccountReply *reply = channel ?: [JRCAccountReply new];
         if (![reply send:request]) {
             *message = @"无法连接 Windows。请确认 giantsRemote 已上线，且两端 Tailscale 可互通。";
             return nil;
@@ -297,7 +390,9 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
             continue;
         }
         if (status != 200) {
-            *message = status == 403 ? @"验证失败，请确认两端账号和密码相同。" :
+            *message = status == 403 && screen ? @"请确认电脑已支持超级屏请求，并先连接一次此电脑。" :
+                       status == 403 && file ? @"电脑未授权传输，请检查配对和账号状态。" :
+                       status == 403 ? @"验证失败，请确认两端账号和密码相同。" :
                        status == 404 || status == 405 ? @"请将两端 giantsRemote 更新到兼容版本。" :
                        @"Windows 设备暂时无法连接，请稍后重试。";
             return nil;
@@ -306,13 +401,34 @@ static NSArray *JRCDevicePage(NSDictionary *records) {
             *message = @"对方设备的身份验证失败。";
             return nil;
         }
-        id result = [NSJSONSerialization JSONObjectWithData:reply.body options:0 error:nil];
+        id result = [NSJSONSerialization JSONObjectWithData:reply.body options:0 error:NULL];
+        if (hello) {
+            if ([result isKindOfClass:NSDictionary.class] && ![result count]) return result;
+            *message = @"设备发现回执无效。";
+            return nil;
+        }
+        if (screen) {
+            if ([result isKindOfClass:NSDictionary.class] && [result[@"status"] isKindOfClass:NSString.class]) return result;
+            *message = @"电脑返回的超级屏状态无效。";
+            return nil;
+        }
+        if (file) {
+            if ([result isKindOfClass:NSDictionary.class]) return result;
+            *message = @"对方返回的文件传输信息无效。";
+            return nil;
+        }
         if (![result isKindOfClass:NSDictionary.class] || !JRCDevice(result[@"self"]) ||
             ![result[@"self"][@"address"] isEqual:address] || [result[@"self"][@"id"] isEqual:_deviceID] ||
             [result[@"self"][@"removed"] boolValue] || !JRCDeviceList(result[@"devices"] ?: @[])) {
             *message = @"对方返回的设备信息无效。";
             return nil;
         }
+        // Pair and sync may each deliver a fresh challenge in the signed
+        // envelope. It never becomes part of the persisted/gossiped row.
+        NSString *challenge = result[@"fileChallenge"];
+        if (JRCMatches(challenge, @"\\A[a-f0-9]{64}\\z"))
+            [_fileChallenges setObject:challenge forKey:address];
+        else [_fileChallenges removeObjectForKey:address];
         return result;
     }
     *message = @"设备时间校验失败。";

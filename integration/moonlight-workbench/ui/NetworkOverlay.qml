@@ -21,9 +21,10 @@ Rectangle {
     height: values.implicitHeight + 16
     radius: theme.panelRadius
     enabled: false
-    readonly property real backgroundOpacity: theme.solidMaterials ? 1 : 1 - Math.max(0, Math.min(100, transparency)) / 100
+    // The HUD has its own explicit opacity, including in solid/high contrast themes.
+    readonly property real backgroundOpacity: 1 - Math.max(0, Math.min(100, transparency)) / 100
     color: Qt.alpha(theme.overlayBase, backgroundOpacity)
-    border.color: theme.highContrast ? theme.overlayLabel : Qt.alpha(theme.overlayLabel, theme.overlayBorder.a * backgroundOpacity)
+    border.color: Qt.alpha(theme.overlayLabel, (theme.highContrast ? 1 : theme.overlayBorder.a) * backgroundOpacity)
 
     component Metric: Text {
         property bool prominent: false
@@ -60,7 +61,7 @@ Rectangle {
         }
         Metric { text: "波动 " + (panel.stats.jitter >= 0 ? panel.stats.jitter + " ms" : "—") }
         Metric { text: "丢帧 " + (panel.stats.loss >= 0 ? panel.stats.loss + "%" : "—") }
-        Metric { text: "FEC 失败 " + panel.stats.lost }
+        Metric { text: "FEC 失败 " + panel.stats.lost + " 帧" }
         Metric { text: panel.video.sourceCrop.width + " × " + panel.video.sourceCrop.height }
         Metric { text: panel.stats.packets + " 包" }
         Metric {
@@ -68,9 +69,11 @@ Rectangle {
                   : panel.automatic ? "未启用自适应" : "固定码率"
         }
         Metric {
-            visible: panel.cropped
-            Layout.columnSpan: 3
-            text: "串流 " + panel.video.frameSize.width + " × " + panel.video.frameSize.height
+            Layout.columnSpan: 2
+            text: panel.cropped ? "串流 " + panel.video.frameSize.width + " × " + panel.video.frameSize.height
+                                 : panel.stats.congested ? "网络波动" : panel.stats.adaptive && panel.stats.ratePermille < 1000
+                                   ? "按网络状况调整码率" : "单屏串流"
         }
+        Metric { text: "FEC 修复 " + panel.stats.recovered + " 包" }
     }
 }

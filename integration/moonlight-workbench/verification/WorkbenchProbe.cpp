@@ -21,6 +21,7 @@
 #include "RecoveryClock.hpp"
 #include <shellapi.h>
 #include "PeerServices.hpp"
+#include "WorkbenchClipboardProbe.hpp"
 #include "RemoteSession.hpp"
 #include "StreamPolicy.hpp"
 bool verifyLiveDisplayGroups(QObject* item, const QVariantList& displays);
@@ -28,6 +29,43 @@ bool verifyLiveDisplayGroups(QObject* item, const QVariantList& displays);
 
 #include <algorithm>
 #include <cmath>
+
+// Exercise the production QML actions on a live, private watch-only session.
+// A reconnect (even an automatic one) must fail the test.
+namespace {
+struct FormatSelection { int height, fps; };
+constexpr FormatSelection formatPlan[] = {
+    {720,30}, {1080,30}, {1080,60}, {720,90}, {720,144}, {1440,60}
+};
+constexpr int formatSteps = int(sizeof(formatPlan)/sizeof(formatPlan[0]))*2;
+
+bool selectLiveQuality(int index, bool change) {
+    for (auto* window : QGuiApplication::allWindows()) {
+        if (window->objectName() != QStringLiteral("JavaRemoteViewer") || !window->isVisible()) continue;
+        auto* popup = window->findChild<QObject*>("remoteControlCenter");
+        auto* resolution = window->findChild<QObject*>("remoteResolution");
+        auto* frameRate = window->findChild<QObject*>("remoteFrameRate");
+        auto* reconnect = window->findChild<QObject*>("remoteApplyQuality");
+        if (!popup || !resolution || !frameRate || !reconnect) return false;
+        if (change && !index && !QMetaObject::invokeMethod(window,"showQuality")) return false;
+        if (!popup->property("visible").toBool() || reconnect->property("visible").toBool()) return false;
+        const auto [height,fps] = formatPlan[index];
+        const int h = QList<int>{720,1080,1440}.indexOf(height);
+        const int f = QList<int>{30,60,90,144}.indexOf(fps);
+        const auto select = [](QObject* item, int value) {
+            return item->property("currentIndex").toInt() == value ||
+                (item->setProperty("currentIndex",value) && QMetaObject::invokeMethod(item,"activated",Q_ARG(int,value)));
+        };
+        if (change) {
+            // Burst on the first step to check that the latest selection wins.
+            if (!index && (!select(resolution,1) || !select(resolution,2))) return false;
+            return select(resolution,h) && select(frameRate,f) && !reconnect->property("visible").toBool();
+        }
+        return resolution->property("currentIndex").toInt()==h && frameRate->property("currentIndex").toInt()==f;
+    }
+    return false;
+}
+}
 
 // A separate process joins a fresh noninteractive window station before Qt starts.
 // Never empty or write the interactive user's clipboard, even if isolation is unavailable.
@@ -209,7 +247,8 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     auto* rate = item->findChild<QQuickItem*>(QStringLiteral("workbenchFrameRate"));
     auto* bitrate = item->findChild<QQuickItem*>(QStringLiteral("workbenchBitrate"));
     auto* apply = item->findChild<QQuickItem*>(QStringLiteral("workbenchApplyQuality"));
-    if (!appearance || !open || !sheet || !resolution || !rate || !bitrate || !apply) return false;
+    auto* automatic = item->findChild<QQuickItem*>(QStringLiteral("workbenchAutoRate"));
+    if (!appearance || !open || !sheet || !resolution || !rate || !bitrate || !apply || !automatic) return false;
 
     const QStringList modes{QStringLiteral("dark"), QStringLiteral("light"), QStringLiteral("compact-contrast")};
     for (const QString& mode : modes) {
@@ -227,7 +266,8 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(open));
         QTest::qWait(260);
         if (!sheet->property("visible").toBool() || resolution->property("currentIndex").toInt() != 2 ||
-            rate->property("currentIndex").toInt() != 1 || bitrate->property("value").toDouble() != 32.0) {
+            rate->property("currentIndex").toInt() != 1 || bitrate->property("value").toDouble() != 40.0 ||
+            !automatic->property("checked").toBool() || bitrate->isEnabled()) {
             qCritical() << "Streaming settings did not open at the 1440p60 default" << mode;
             return false;
         }
@@ -267,16 +307,21 @@ static bool checkStreamingSettings(QQuickWindow* window, QObject* item, const QD
     if (popup->property("visible").toBool() || !sheet->property("visible").toBool() ||
         rate->property("currentIndex").toInt() != 1) return false;
     QTest::keyClick(window, Qt::Key_Tab);
+    if (!automatic->hasActiveFocus()) return false;
+    QTest::keyClick(window, Qt::Key_Space);
+    if (automatic->property("checked").toBool() || !bitrate->isEnabled()) return false;
+    QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
     if (!bitrate->hasActiveFocus()) return false;
     QTest::keyClick(window, Qt::Key_Left);
-    if (bitrate->property("value").toDouble() != 31.5) return false;
+    if (bitrate->property("value").toDouble() != 39.5) return false;
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(apply));
     if (sheet->property("visible").toBool()) return false;
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerInWindow(open));
     QTest::qWait(240);
     if (!sheet->property("visible").toBool() || resolution->property("currentIndex").toInt() != 1 ||
-        rate->property("currentIndex").toInt() != 1 || bitrate->property("value").toDouble() != 31.5) return false;
-    qInfo("Streaming settings passed keyboard focus, cancellation, and apply");
+        rate->property("currentIndex").toInt() != 1 || bitrate->property("value").toDouble() != 39.5) return false;
+    if (automatic->property("checked").toBool() || !bitrate->isEnabled()) return false;
+    qInfo("Streaming settings passed automatic default, manual override, keyboard focus, cancellation and apply");
     return true;
 }
 
@@ -568,11 +613,45 @@ void startWorkbenchProbe(QObject* root)
     auto* item = window ? window->findChild<QObject*>(QStringLiteral("JavaRemoteWorkbench")) : nullptr;
     if (!item) {
         qCritical("The workbench did not load");
-        QCoreApplication::exit(1);
+        QTimer::singleShot(0,[]{ QCoreApplication::exit(1); });
         return;
     }
 
     qInfo()<<"Viewer QA: DPR"<<window->devicePixelRatio();
+    if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_FILE_PROOF")) {
+        FileControlProof proof;
+        QVariantMap original{{"action","browse"},{"side","remote"},{"target","fixture"}};
+        QVariantMap command = original;
+        proof.update({{"fixture",QString(64,QLatin1Char('a'))}});
+        proof.attach(command);
+        const uint first = proof.versions().value("fixture").toUInt();
+        proof.update({{"fixture",QString(64,QLatin1Char('a'))},{"other",QString(64,QLatin1Char('c'))}});
+        const bool unchanged = first && proof.versions().value("fixture").toUInt()==first &&
+                               proof.versions().value("other").toUInt()!=first;
+        proof.update({{"fixture",QString(64,QLatin1Char('b'))},{"bogus",QStringLiteral("incomplete")}});
+        QVariantMap rotated = original;
+        proof.attach(rotated);
+        const uint second = proof.versions().value("fixture").toUInt();
+        const bool changed = second && second!=first && !proof.versions().contains("bogus") &&
+                             rotated.contains("controlProof") && rotated.value("controlProof")!=command.value("controlProof");
+        QVariantMap expired = original,local = original;
+        local.insert("side","local");
+        proof.attach(local);
+        proof.update({});
+        proof.attach(expired);
+        const bool reset = proof.versions().isEmpty();
+        proof.update({{"fixture",QString(64,QLatin1Char('b'))}});
+        bool passed = unchanged && changed && reset && proof.versions().value("fixture").toUInt()!=second &&
+            command.contains("controlPem") && command.contains("controlProof") &&
+            !expired.contains("controlProof") && !local.contains("controlProof") &&
+            FileControlProof::sign(QByteArrayLiteral("invalid")).isEmpty();
+        QSaveFile out(directory.filePath(QStringLiteral("test-proof.json")));
+        auto bytes = QJsonDocument(QJsonObject::fromVariantMap(command)).toJson(QJsonDocument::Compact);
+        passed = passed && out.open(QIODevice::WriteOnly) && out.write(bytes)==bytes.size() && out.commit();
+        qInfo(passed ? "PASS native file credential handoff and expiration" : "Failed native file credential handoff");
+        QTimer::singleShot(0,[passed]{ QCoreApplication::exit(passed ? 0 : 1); });
+        return;
+    }
     if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLIPBOARD")) {
         QSaveFile certificate(directory.filePath(QStringLiteral("client.crt")));
         const auto pem=IdentityManager::get()->getCertificate();
@@ -583,6 +662,9 @@ void startWorkbenchProbe(QObject* root)
             bool valid=false;const int port=portFile.readAll().trimmed().toInt(&valid);if(!valid||port<1029||port>65514){QCoreApplication::exit(1);return;}
             wait->stop();
             bool passed=PeerServices::verificationClipboard(directory.filePath(QStringLiteral("server.crt")),port,true);
+            passed=passed&&verifyClipboardBundle(directory.filePath(QStringLiteral("server.crt")),port,true);
+            passed=passed&&verifyClipboardBundle(directory.filePath(QStringLiteral("client.crt")),port,false);
+            if (passed) qInfo("PASS v2 pinned HTTPS mixed text, HTML, RTF, PNG upload + download, stale revision, wrong identity");
             QFile mode(directory.filePath(QStringLiteral("malformed")));if(!mode.open(QIODevice::WriteOnly)){QCoreApplication::exit(1);return;}mode.close();
             passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("server.crt")),port,false);
             passed=passed&&PeerServices::verificationClipboard(directory.filePath(QStringLiteral("client.crt")),port,false);
@@ -600,10 +682,12 @@ void startWorkbenchProbe(QObject* root)
             qCritical("Fixture could not start watch mode");
             QTimer::singleShot(0, []{ QCoreApplication::exit(1); }); return;
         }
+        const auto connections = std::make_shared<QSignalSpy>(session,&RemoteSession::connectionStarted);
         auto* timer = new QTimer(window);
         timer->setInterval(500);
-        QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},
-                                           baseline=quint64(0),passed=false,stopping=false]() mutable {
+        QObject::connect(timer,&QTimer::timeout,item,[item,timer,session,services,connections,elapsed=0,media=0,initial=0,minimum=0,clock=QElapsedTimer{},
+                                           baseline=quint64(0),passed=false,stopping=false,formatStep=0,minRatio=1000,maxLoss=0,earlyRate=0,lateFrames=quint64(0),lateClock=QElapsedTimer{},
+                                           formatEpoch=QString(),switchAt=0,lastFrames=quint64(0)]() mutable {
             elapsed += 500;
             if (stopping) {
                 if (!session->running()) QCoreApplication::exit(passed?0:1);
@@ -613,13 +697,56 @@ void startWorkbenchProbe(QObject* root)
                 if (!clock.isValid()) { baseline = session->frames()->receivedFrames(); clock.start(); }
                 media += 500;
                 const int rate = services->encoderKbps();
+                const auto transport=session->metrics();
+                const int currentRatio=transport.value("ratePermille",1000).toInt();
+                minRatio=qMin(minRatio,currentRatio);
+                maxLoss=qMax(maxLoss,transport.value("loss").toInt());
+                if (media<=7500) earlyRate=qMax(earlyRate,rate);
+                if (media>=20500 && !lateClock.isValid()){
+                    lateFrames=session->frames()->receivedFrames();
+                    lateClock.start();
+                }
                 if (rate>0) {
                     if (!initial) minimum = initial = rate;
                     minimum = std::min(minimum, rate);
                 }
+                if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LIVE_FORMAT")) {
+                    const auto status = services->liveFormat();
+                    const QString epoch = status.value("epoch").toString();
+                    if (formatEpoch.isEmpty()) formatEpoch = epoch;
+                    const int index = formatStep / 2;
+                    bool ok = epoch == formatEpoch && connections->size() <= 1;
+                    if (ok && formatStep < formatSteps && media >= 3000 && !epoch.isEmpty()) {
+                        const auto [h,fps] = formatPlan[index];
+                        if (formatStep % 2 == 0 && media-switchAt >= 3000) {
+                            if (index) qInfo()<<"Loopback stable sample"<<session->frames()->referenceSize()
+                                              <<"fps"<<session->frames()->receivedFps();
+                            ok = !services->setVideoFormat(2160,60,session->activeScreen()) &&
+                                 selectLiveQuality(index,true);
+                            switchAt=media;
+                            lastFrames=session->frames()->receivedFrames();
+                            ++formatStep;
+                        } else if (formatStep % 2 && !status.value("pending").toBool() &&
+                                   session->frames()->referenceSize()==QSize(h*16/9,h) &&
+                                   status.value("actualFps").toInt()==fps &&
+                                   session->frames()->receivedFrames() > lastFrames+8) {
+                            ok = selectLiveQuality(index,false);
+                            qInfo()<<"Loopback format confirmed"<<h<<fps<<"ms"<<media-switchAt;
+                            switchAt=media;
+                            ++formatStep;
+                        } else if (media-switchAt>9000) ok=false;
+                    }
+                    if (!ok) {
+                        qCritical()<<"Loopback format failed"<<formatStep<<status.value("message")
+                                   <<session->frames()->referenceSize();
+                        stopping=true; session->stop(); return;
+                    }
+                }
                 if (media%5000==0) qInfo()<<"Loopback media"<<media<<session->frames()->referenceSize()
                     <<"fps"<<(session->frames()->receivedFrames()-baseline)*1000.0/qMax<qint64>(1,clock.elapsed())<<"kbps"<<rate
-                    <<"adaptive"<<session->metrics().value("adaptive").toBool()<<"displays"<<services->displays().size();
+                    <<"adaptive"<<transport.value("adaptive").toBool()<<"displays"<<services->displays().size()
+                    <<"ratio"<<currentRatio<<"loss"<<transport.value("loss").toInt()
+                    <<"recovered"<<transport.value("recovered").toULongLong()<<"failed"<<transport.value("lost").toULongLong();
                 if (media>=qBound(30000,qEnvironmentVariableIntValue("JRC_WORKBENCH_SOAK_MS"),600000)) {
                     timer->stop();
                     const bool dual = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DUAL");
@@ -627,8 +754,25 @@ void startWorkbenchProbe(QObject* root)
                                                 : QSize(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_WIDE") ? 5120 : 2560,1440);
                     const bool groups = !dual || verifyLiveDisplayGroups(item,services->displays());
                     timer->start();
-                    passed = groups && session->frames()->referenceSize()==expected && session->frames()->receivedFrames()>baseline &&
-                        !services->displays().isEmpty() && initial>minimum && rate>minimum && session->metrics().value("adaptive").toBool();
+                    const bool live = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LIVE_FORMAT");
+                    const bool liveOK = formatStep==formatSteps && session->liveBitrateLimit()==40000 &&
+                                        rate>=15000 && session->frames()->receivedFps()>=50;
+                    if (live) qInfo()<<"Loopback live budget"<<session->liveBitrateLimit()<<"kbps";
+                    const bool packetLoss=qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_PACKET_LOSS");
+                    const bool clean=qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLEAN");
+                    const double steady=lateClock.isValid() ? (session->frames()->receivedFrames()-lateFrames)*1000.0/
+                        qMax<qint64>(1,lateClock.elapsed()) : 0.0;
+                    const bool actualOK=initial>0 && steady>=55 && currentRatio>=900 &&
+                        rate>=earlyRate*0.90 && (!packetLoss || (minimum<earlyRate && minRatio<=800 && maxLoss>=4));
+                    if(packetLoss||clean)
+                        qInfo()<<"Loopback measured feedback: peak loss"<<maxLoss<<"% lowest ratio"<<minRatio
+                               <<"final ratio"<<currentRatio<<"steady fps"<<steady<<"connections"<<connections->size();
+                    passed = groups && (!live || liveOK) && connections->size()<=1
+                        && session->frames()->referenceSize()==expected && session->frames()->receivedFrames()>baseline &&
+                        !services->displays().isEmpty() && transport.value("adaptive").toBool() &&
+                        ((packetLoss||clean) ? actualOK : (live ? minRatio<=650 : initial>minimum) && rate>minimum);
+                    qInfo()<<"Loopback final sample"<<session->frames()->referenceSize()
+                           <<"fps"<<session->frames()->receivedFps();
                     qInfo()<<"Loopback encoder targets"<<initial<<minimum<<rate<<"PASS"<<passed;
                     stopping=true; session->stop();
                 }
@@ -855,7 +999,45 @@ void startWorkbenchProbe(QObject* root)
         ++step;
         if (step == labels.size()) {
             timer->stop();
-            QCoreApplication::quit();
+            if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_V3")){
+                auto* access=window->findChild<LocalAccess*>();
+                auto* update=window->findChild<QQuickItem*>("workbenchUpdate");
+                auto* sheet=window->findChild<QObject*>("workbenchUpdateSheet");
+                auto* confirm=window->findChild<QQuickItem*>("workbenchConfirmUpdate");
+                if(!access||!update||!sheet||!confirm||!QMetaObject::invokeMethod(update,"clicked")||
+                   !sheet->property("visible").toBool()||!confirm->isVisible()||access->verificationUpdates!=0){
+                    qCritical("Could not open the update confirmation");QCoreApplication::exit(1);return;
+                }
+                QTest::qWait(180);
+                window->grabWindow().save(directory.filePath("confirm-update.png"));
+                QTest::keyClick(window,Qt::Key_Escape);
+                QTest::qWait(100);
+                if(sheet->property("visible").toBool()||access->verificationUpdates||
+                   !QMetaObject::invokeMethod(update,"clicked")||!QMetaObject::invokeMethod(confirm,"clicked")
+                   ||access->verificationUpdates!=1){qCritical("Update consent failed");QCoreApplication::exit(1);return;}
+                qInfo("PASS update requires explicit confirmation and cancel starts no download");
+                access->verificationUpdateState(true,false);
+                QTest::qWait(100);
+                if(access->verificationRestarts!=1){qCritical("Idle update did not restart");QCoreApplication::exit(1);return;}
+                access->verificationUpdateState(false,false);
+                QTest::qWait(50);
+                if(!confirm->isVisible() || !QMetaObject::invokeMethod(confirm,"clicked") || access->verificationUpdates!=2) {
+                    qCritical("Late publication was not offered");QCoreApplication::exit(1);return;
+                }
+                access->verificationUpdateState(true,true);
+                QTest::qWait(100);
+                auto* restart=window->findChild<QQuickItem*>("workbenchRestartUpdate");
+                if(!restart||!restart->isVisible()||restart->isEnabled()||access->verificationRestarts!=1) {
+                    qCritical("Active stream was interrupted");QCoreApplication::exit(1);return;
+                }
+                access->verificationUpdateState(true,false);
+                QTest::qWait(100);
+                if(!restart->isEnabled()||access->verificationRestarts!=1||!QMetaObject::invokeMethod(restart,"clicked")
+                   ||access->verificationRestarts!=2){qCritical("Restart after stream failed");QCoreApplication::exit(1);return;}
+                qInfo("PASS late local release, idle auto restart and deferred restart during an active stream");
+            }
+            // The workbench intercepts ordinary close requests to minimize to tray.
+            QCoreApplication::exit(0);
         } else if (step == 1) {
             QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
         } else {

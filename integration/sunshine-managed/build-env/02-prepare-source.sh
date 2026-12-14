@@ -22,12 +22,16 @@
 #   0017  retune the active encoder through encrypted feedback and report its target.
 #   0018  scope text and privacy to the active controlling session.
 #   0019  select a single validated display for an authenticated stream.
+#   0020  replace video format and capture cadence inside a paired session.
+#   0021  synchronize new text, rich text and image clipboard content.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"      # java-remote
 SRC="$ROOT/tools/sunshine-build-src"
 PATCHES="$ROOT/integration/sunshine-managed/patches"
 PIN="3ced505895a5ed9304e46915d419c51670dc403a"
 declare -A PATCH_SHA=(
+  ["0020-live-format.patch"]="7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"
+  ["0021-clipboard.patch"]="9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"
   ["0001-jrc-managed-mode.patch"]="c555bfb4e2bc5379dcfbcde45890777dba7127e70556135ce7fe1abba8e048b9"
   ["0002-build-skip-wix-without-dotnet-sdk.patch"]="0722f2bb863ce911d9e05bbf2cd56e931429b4494aee37f1078b32cebbef8f05"
   ["0003-fail-closed-launch.patch"]="45cc41f58e7e331cb88e683a7813669f7b44e706ee5ac3464c5d6db090916da6"
@@ -56,7 +60,9 @@ ORDER=("0001-jrc-managed-mode.patch" "0002-build-skip-wix-without-dotnet-sdk.pat
   "0016-desktop-services.patch"
   "0017-live-rate.patch"
   "0018-session-access.patch"
-  "0019-single-display-stream.patch")
+  "0019-single-display-stream.patch"
+  "0020-live-format.patch"
+  "0021-clipboard.patch")
 
 if [ -e "$SRC/.git" ]; then
   echo "source tree exists: $SRC"
@@ -106,12 +112,17 @@ for name in "${ORDER[@]:applied}"; do
 done
 expected_git diff --exit-code --ignore-submodules=all --
 
+# Both peers compile the same native clipboard wire implementation.
+CLIP="$ROOT/integration/sunshine-managed/desktop-services/jrc_clipboard.hpp"
+echo "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107  $CLIP" | sha256sum -c -
+test ! -L "$SRC/src/jrc_clipboard.hpp"
+cp "$CLIP" "$SRC/src/jrc_clipboard.hpp"
 git submodule update --init --depth 1 --recursive
 echo "--- submodules ---"
 git submodule status --recursive
 echo "--- patched files ---"
 git status --porcelain --untracked-files=no
-test "$(git status --porcelain --untracked-files=no | wc -l)" -eq 22
+test "$(git status --porcelain --untracked-files=no | wc -l)" -eq 23
 grep -q 'jrcScreen' src/nvhttp.cpp
 grep -q 'capture_canvas(selected_screen)' src/platform/windows/display_vram.cpp
 test -f src/jrc_adaptive_rate.hpp

@@ -18,23 +18,49 @@ Rectangle {
 
     readonly property bool dark: uiTheme.dark
     readonly property bool compact: width < 930 || height < 600
-    readonly property bool inProgress: connecting || reconnecting || pairingId !== ""
-    readonly property bool canStart: hasDevice && !!selection.online && !inProgress
+    readonly property bool inProgress: connecting || reconnecting || (pairingId !== "" && pairingDesktop)
+    readonly property bool canStart: hasDevice && !!selection.online && !inProgress && !filePairSerial
     readonly property bool hasDevice: selection.accountId !== undefined
     readonly property var accountDevices: access.state.accountDevices || []
     readonly property bool localUnavailable: !!access.state.loggedIn && access.state.outgoing === false
     readonly property bool hostUnavailable: !!selection.accountId && !!selection.verified && selection.host === false
     readonly property bool localOnline: !!access.state.online
     readonly property bool starting: !!access.state.starting
-    readonly property bool checkingPeer: hasDevice && !selection.verified && (starting || initialSync.running)
+    readonly property bool syncing: access.state.syncing === undefined ? initialSync.running : !!access.state.syncing
+    readonly property bool checkingPeer: hasDevice && !selection.verified && (starting || syncing)
     // Cached peers are unverified on launch. Do not report them offline before the first sync.
-    Timer { id: initialSync; interval: 6000; running: !!access.state.loggedIn && !workbench.localUnavailable }
+    Timer {
+        id: initialSync
+        interval: 6000
+        running: access.state.syncing === undefined && !!access.state.loggedIn && !workbench.localUnavailable
+    }
 
     readonly property alias accountAccess: access
+    readonly property var updateInfo: access.state.update || ({})
+    readonly property bool updateAvailable: !!updateInfo.digest && !updateInfo.installed && !updateInfo.busy
+    readonly property bool updateActiveSession: inProgress || remoteSession.running || remoteSession.connected
+        || !!access.state.receivingStream || transfers.pendingCount > 0 || !!filePairSerial
+        || !!(access.state.superScreen && (access.state.superScreen.busy || access.state.superScreen.active))
+    property bool restartWhenInstalled: false
+    property string updateNotice: ""
+    function restartUpdatedApp() {
+        restartWhenInstalled = false
+        if (updateActiveSession) {
+            updateNotice = "新版已就绪。请在结束远控和文件传输后点击重启。"
+            return
+        }
+        if (!access.restartAfterUpdate()) updateNotice = "请从托盘退出，再打开已更新的 EXE。"
+    }
+    function checkForUpdate() {
+        updateNotice = ""
+        if (!access.request({command:"check-update"})) updateNotice = "暂时无法检查更新，请重试。"
+    }
     property string selectedId: ""
     property var selection: ({})
     property string notice: ""
     property string pairingId: ""
+    property bool pairingDesktop: false
+    property string filePairSerial: ""
     property string pairingCode: ""
     property string pairingCertificate: ""
     property string pairingAddress: ""
@@ -60,7 +86,7 @@ Rectangle {
     property string activeNativeId: ""
     property string activeAccountId: ""
 
-    Settings { id: qualitySettingsStore; category: "WorkbenchQuality"; property bool automatic: false }
+    Settings { id: qualitySettingsStore; category: "WorkbenchQuality"; property bool automatic: true }
     Settings {
         id: appearance
         objectName: "workbenchAppearance"
@@ -68,6 +94,8 @@ Rectangle {
         property bool followSystem: false
         property bool solidSurfaces: false
         property int networkTransparency: 34
+        property bool forwardSystemKeys: true
+        property bool showLocalCursor: false
         property bool reducedMotion: false
         property bool highContrast: false
         property real textScale: 1
@@ -88,11 +116,18 @@ Rectangle {
         id: transfers
         theme: uiTheme
         access: workbench.accountAccess
-        devices: workbench.accountDevices.filter(device => device.files !== false)
+        devices: workbench.accountDevices.filter(device => device.files !== false || device.tabletFiles === true)
+        onPairForBrowsing: token => workbench.pairForBrowsing(token)
     }
     Connections {
         target: access
         function onChanged() {
+            if (workbench.restartWhenInstalled && workbench.updateInfo.installed)
+                Qt.callLater(workbench.restartUpdatedApp)
+            if (!access.state.loggedIn || (!workbench.updateInfo.busy && !workbench.updateInfo.installed && !access.busy))
+                workbench.restartWhenInstalled = false
+            if (updateSheet.visible && workbench.updateAvailable && !updateSheet.digest)
+                updateSheet.digest = workbench.updateInfo.digest
             const wasOnline = !!workbench.selection.online
             workbench.refreshSelection()
             if (!wasOnline && workbench.selection.online) recovery.networkAvailable()
@@ -103,6 +138,7 @@ Rectangle {
             }
             if (!access.state.loggedIn) {
                 transfers.close()
+                if (workbench.filePairSerial) workbench.finishPairing("账号已退出。")
                 localAccessSheet.close()
                 addSheet.close()
                 removeSheet.close()
@@ -116,18 +152,35 @@ Rectangle {
     property bool pairingNativeStarted: false
     property var discoveredAddresses: ({})
     Timer { interval: 5000; repeat: true; running: !!access.state.loggedIn; onTriggered: workbench.discoverAccountDevices() }
-    PeerServices { id: peerServices }
-    readonly property string streamAddress: remoteSession.connected ? activeAddress.split(":")[0] : ""
+    Settings { id: clipboardSettings; category: "WorkbenchClipboard"; property bool enabled: true }
+    PeerServices {
+        id: peerServices
+        clipboardEnabled: clipboardSettings.enabled
+        onChanged: if (clipboardSettings.enabled !== clipboardEnabled) clipboardSettings.enabled = clipboardEnabled
+    }
+    readonly property string streamAddress: remoteSession.connected && !cancelled ? activeAddress.split(":")[0] : ""
+    // Reserve bandwidth while negotiating a new stream, switching displays
+    // or briefly waiting for the peer. Only a live control session can paste.
+    readonly property string protectedAddress: !cancelled && (connecting || remoteSession.running ||
+                remoteSession.connected || (reconnecting && recoveryGrace.running)) ? activeAddress.split(":")[0] : ""
+    onProtectedAddressChanged: Qt.callLater(workbench.updateTransferContext)
+    Timer { id: recoveryGrace; interval: 12000 }
     function updateTransferContext() {
         const live = streamAddress !== ""
         const stats = remoteSession.metrics
-        const congested = stats.latency >= 120 || stats.jitter >= 25 || stats.loss >= 2 || stats.ratePermille < 850
-        access.setTransferContext(streamAddress, live && remoteSession.mayControl, live && congested)
+        const congested = stats.congested || stats.loss >= 2
+                          || (stats.adaptive && stats.ratePermille > 0 && stats.ratePermille < 850)
+        const pressured = protectedAddress !== "" && (!live || congested)
+        access.setTransferContext(protectedAddress, live && remoteSession.mayControl, pressured)
+        const limit = remoteSession.liveBitrateLimit
+        const actual = limit > 0 ? Math.round(limit * (stats.ratePermille || 1000) / 1000) : 0
+        peerServices.setTransferPressure(live && congested, stats.loss >= 3 || (stats.adaptive
+                                         && stats.ratePermille > 0 && stats.ratePermille < 600), actual)
     }
     Timer {
         interval: 1000
         repeat: true
-        running: remoteSession.connected
+        running: protectedAddress !== ""
         onTriggered: workbench.updateTransferContext()
     }
     RemoteWorkspace {
@@ -137,7 +190,19 @@ Rectangle {
     }
     Connections {
         target: peerServices
-        function onChanged() { if(remoteWorkspace.active)remoteWorkspace.setDisplays(peerServices.displays) }
+        function onChanged() {
+            if (remoteWorkspace.active) remoteWorkspace.setDisplays(peerServices.displays)
+            remoteSession.observeVideo(peerServices.liveFormat.actualFps,peerServices.liveFormat.budgetKbps)
+        }
+        function onFormatApplied(height, fps) {
+            StreamingPreferences.height = height
+            StreamingPreferences.width = height * 16 / 9
+            StreamingPreferences.fps = fps
+            if (qualitySettingsStore.automatic)
+                StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
+                    StreamingPreferences.width,height,fps,StreamingPreferences.enableYUV444)
+            StreamingPreferences.save()
+        }
     }
     RemoteSession {
         id: remoteSession
@@ -152,6 +217,7 @@ Rectangle {
         automatic: qualitySettingsStore.automatic
         objectName: "workbenchRemoteSession"
         onConnectionStarted: {
+            recoveryGrace.stop()
             remoteWorkspace.begin(controlMode)
             peerServices.start(ComputerManager,workbench.activeNativeId,mayControl)
             workbench.connectedAt = Date.now()
@@ -252,21 +318,25 @@ Rectangle {
     }
 
     Keys.onEscapePressed: event => {
-        if (!reconnecting && !connecting && !pairingId) {
+        if (!reconnecting && !connecting && !pairingDesktop) {
             event.accepted = false
             return
         }
         cancelPendingConnection()
     }
 
+    function accountDevice(peer) {
+        const native = peer.host === false ? {} : computers.workbenchDeviceAtAddress(peer.address,peer.port,peer.certificate || "")
+        return Object.assign({},native,{accountId:peer.id,name:peer.name,peerAddress:peer.address,peerCertificate:peer.certificate || "",
+            host:peer.host !== false, tabletFiles:peer.tabletFiles === true, verified:!!peer.online && !localUnavailable,
+            address:peer.address+":"+peer.port, online:!!peer.online && peer.host !== false && !localUnavailable,
+            certificateChanged:!!native.paired && native.certificate !== peer.certificate,
+            paired:!!native.paired&&native.certificate===peer.certificate})
+    }
     function refreshSelection() {
         const peer = accountDevices.find(device => device.id === selectedId) || accountDevices[0]
         if(!access.state.loggedIn || !peer) {selection={};selectedId="";return}
-        const native = peer.host === false ? {} : computers.workbenchDeviceAtAddress(peer.address,peer.port,peer.certificate || "")
-        selection = Object.assign({},native,{accountId:peer.id,name:peer.name,peerAddress:peer.address,peerCertificate:peer.certificate || "",
-            host:peer.host !== false, verified:!!peer.online && !localUnavailable,
-            address:peer.address+":"+peer.port, online:!!peer.online && peer.host !== false && !localUnavailable,
-            paired:!!native.paired&&native.certificate===peer.certificate})
+        selection = accountDevice(peer)
         selectedId = peer.id
     }
 
@@ -283,7 +353,7 @@ Rectangle {
     }
 
     function chooseDevice(id) {
-        if (connecting || pairingId !== "") return
+        if (connecting || pairingDesktop) return
         if (reconnecting && id !== selectedId) cancelRecovery()
         selectedId = id
         resumeIntent = false
@@ -314,18 +384,28 @@ Rectangle {
         }
     }
 
-    function finishPairing(message) {
+    function finishPairing(message, verified = false) {
+        const token = filePairSerial
+        const startDesktop = pairingDesktop && verified && !token
         pairingId = ""
+        pairingDesktop = false
+        filePairSerial = ""
         pairingCode = ""
         pairingNativeStarted = false
         pairingCertificate = ""
         pairingAddress = ""
+        if (token) {
+            transfers.finishFilePairing(token, verified ? "" : message || "已取消打开远端目录。")
+            return
+        }
         notice = message
+        if (startDesktop) launchDesktop(false)
     }
 
     function connectToSelected(control) {
         if (connecting || reconnecting || pairingId || !hasDevice || !selection.online) return
         controlMode = control
+        pairingDesktop = true
         pairingCertificate = selection.peerCertificate
         pairingAddress = selection.address
         pairingDeadline = Date.now() + 15000
@@ -335,42 +415,88 @@ Rectangle {
         advancePairing()
     }
 
-    function advancePairing() {
+    // A signed, online peer may explicitly request its first certificate
+    // pairing. The file window owns this intent independently of the sidebar.
+    function pairForBrowsing(token) {
+        if (!transfers.awaitingPairing(token)) return
+        if (filePairSerial && !transfers.awaitingPairing(filePairSerial) && !pairingNativeStarted)
+            finishPairing("接收设备已切换。")
+        if (pairingId || connecting || reconnecting || remoteSession.running || remoteSession.connected) {
+            transfers.finishFilePairing(token, "连接或验证正在进行，请稍后刷新远端目录。仍可发送到接收目录。")
+            return
+        }
+        const peer = transfers.target
+        if (!access.state.loggedIn || localUnavailable || !peer || peer.host === false || !peer.online ||
+                peer.tabletFiles === true || !peer.id || !hostAddress(peer.address || "") ||
+                !/^[a-f0-9]{64}$/i.test(peer.certificate || "") || !(peer.port > 0 && peer.port <= 65535)) {
+            transfers.finishFilePairing(token, "对方设备服务尚未就绪，请稍后刷新。仍可发送到接收目录。")
+            return
+        }
+        pairingDesktop = false
+        filePairSerial = token
+        pairingCertificate = peer.certificate
+        pairingAddress = peer.address + ":" + peer.port
+        pairingDeadline = Date.now() + 15000
+        pairingId = peer.id
+        discoverAccountDevices()
+        advancePairing()
+    }
+
+    function advancePairing(confirmed = false) {
         if (!pairingId) return
-        refreshSelection()
-        if (!access.state.loggedIn || pairingId !== selectedId || selection.peerCertificate !== pairingCertificate ||
-                pairingAddress !== selection.address || !selection.online) {
+        if (filePairSerial && pairingNativeStarted && Date.now() < pairingDeadline) return
+        let device
+        if (filePairSerial) {
+            if (!transfers.awaitingPairing(filePairSerial) || remoteSession.running || remoteSession.connected) {
+                finishPairing("传输设备或连接状态已变化，请刷新目录。")
+                return
+            }
+            device = accountDevice(transfers.target)
+        } else {
+            refreshSelection()
+            device = selection
+        }
+        if (!access.state.loggedIn || pairingId !== device.accountId || device.peerCertificate !== pairingCertificate ||
+                pairingAddress !== device.address || !device.online || (filePairSerial && device.certificateChanged)) {
             finishPairing("设备已离线或身份发生变化，请重新选择设备。")
             return
         }
         if (Date.now() >= pairingDeadline) {
-            finishPairing(pairingCode ? "设备验证超时，请检查对方应用状态。"
+            finishPairing(filePairSerial ? "验证设备超时，请刷新远端目录。仍可发送到接收目录。"
+                                      : pairingCode ? "设备验证超时，请检查对方应用状态。"
                                       : "账号已验证，但串流服务未响应。请检查对方应用和防火墙。")
             return
         }
-        if (selection.row === undefined || pairingNativeStarted) return
-        if (selection.paired) {
-            finishPairing("")
-            launchDesktop(false)
+        if (confirmed && !device.paired) {
+            finishPairing("尚未确认设备证书，请重新验证。")
+            return
+        }
+        if (device.row === undefined || pairingNativeStarted) return
+        if (filePairSerial && !pairingCode && (device.hasCertificate || device.paired)) {
+            finishPairing("设备的配对记录不一致，请检查远控连接。")
+            return
+        }
+        if (device.paired) {
+            finishPairing("", true)
             return
         }
         if (access.busy) return
         if (!pairingCode) {
             pairingCode = computers.generatePinString()
             pairingDeadline = Date.now() + 30000
-            notice = "正在验证账号并连接设备…"
-            if (!access.request({command:"pair-peer",address:selection.peerAddress,pin:pairingCode}))
+            if (!filePairSerial) notice = "正在验证账号并连接设备…"
+            if (!access.request({command:"pair-peer",address:device.peerAddress,pin:pairingCode}))
                 finishPairing("本机连接服务暂时不可用，请重试。")
             return
         }
         const ready = access.state.readyPair || {}
-        if (ready.address !== selection.peerAddress || ready.pin !== pairingCode) return
+        if (ready.address !== device.peerAddress || ready.pin !== pairingCode) return
         if (ready.serverCertificate !== pairingCertificate) {
             finishPairing("对方证书已更新，请重新选择设备。")
             return
         }
         pairingNativeStarted = true
-        computers.pairAccountComputer(selection.row,ready.pin,ready.serverCertificate)
+        computers.pairAccountComputer(device.row,ready.pin,ready.serverCertificate)
         access.request({command:"pair-consumed"})
     }
 
@@ -389,7 +515,7 @@ Rectangle {
         activeAddress=selection.address
         activeNativeId=selection.id
         activeAccountId=selection.accountId
-        if (!remoteSession.start(selection.id, controlMode)) {
+        if (!remoteSession.start(selection.id, controlMode, automatic)) {
             connecting = false
             notice = "无法打开远控窗口，请稍后重试。"
             if (reconnecting) recovery.waitForHost(false)
@@ -408,6 +534,7 @@ Rectangle {
         if (interrupted || (recovery.active && !rendered && error !== "")) {
             notice = "连接中断，正在等待原设备恢复上线。"
             const stable = connectedAt > 0 && Date.now() - connectedAt >= 20000
+            if (rendered) recoveryGrace.restart()
             recovery.waitForHost(rendered && (displaySwitched || stable))
             return
         }
@@ -424,6 +551,8 @@ Rectangle {
     }
 
     function cancelRecovery() {
+        recoveryGrace.stop()
+        remoteSession.discardRateHistory()
         recovery.cancel()
         notice = "已停止连接。"
     }
@@ -485,9 +614,7 @@ Rectangle {
             if (error) workbench.finishPairing("连接验证未完成，请重试。")
             else {
                 workbench.pairingNativeStarted = false
-                workbench.refreshSelection()
-                if (!workbench.selection.paired) workbench.finishPairing("尚未确认设备证书，请重新连接。")
-                else workbench.advancePairing()
+                workbench.advancePairing(true)
             }
         }
     }
@@ -581,11 +708,12 @@ Rectangle {
             account: access.state
             devices: workbench.accountDevices
             selectedId: workbench.selectedId
-            checking: workbench.starting || initialSync.running
+            checking: workbench.starting || workbench.syncing
             connected: remoteSession.connected
-            locked: workbench.connecting || workbench.pairingId !== ""
+            locked: workbench.connecting || workbench.pairingDesktop
             onOpenAccount: localAccessSheet.open()
             onAddDevice: workbench.openAddSheet()
+            onSyncDevices: access.request({command: "detect"})
             onSelectDevice: deviceId => workbench.chooseDevice(deviceId)
         }
 
@@ -597,11 +725,15 @@ Rectangle {
             spacing: 0
             readonly property int inset: workbench.compact ? uiTheme.space20 : uiTheme.space40
             readonly property bool shown: workbench.hasDevice || remoteSession.connected
+            readonly property bool tablet: !remoteSession.connected && !workbench.inProgress
+                && workbench.selection.host === false && workbench.selection.tabletFiles === true
             readonly property bool online: remoteSession.connected || !!workbench.selection.online
+                || (tablet && !!workbench.selection.verified)
             readonly property string stateLabel: remoteSession.connected ? "已连接"
                 : workbench.reconnecting ? "正在恢复连接"
                 : workbench.inProgress ? "正在连接"
                 : workbench.localUnavailable ? "等待网络"
+                : tablet && online ? "在线，可传文件"
                 : workbench.hostUnavailable ? "账号在线，暂不可控"
                 : !shown ? "尚未添加设备"
                 : workbench.checkingPeer ? "正在验证"
@@ -615,6 +747,22 @@ Rectangle {
                 contentItem: RowLayout {
                     spacing: uiTheme.space8
                     Heading { Layout.fillWidth: true; text: "远程桌面" }
+                    JRButton {
+                        objectName: "workbenchUpdate"
+                        theme: uiTheme
+                        flat: true
+                        labelColor: workbench.updateAvailable ? uiTheme.warning : uiTheme.success
+                        text: workbench.updateInfo.busy ? "更新 " + (workbench.updateInfo.percent || 0) + "%"
+                              : workbench.updateInfo.installed ? "重启生效" : workbench.updateAvailable ? "有新版本"
+                              : workbench.updateInfo.checking ? "检查中…" : "更新"
+                        onClicked: {
+                            workbench.updateNotice = ""
+                            updateSheet.digest = workbench.updateInfo.digest || ""
+                            updateSheet.open()
+                            if (!workbench.updateAvailable && !workbench.updateInfo.busy && !workbench.updateInfo.installed)
+                                workbench.checkForUpdate()
+                        }
+                    }
                     JRButton {
                         objectName: "workbenchOpenTransfers"
                         theme: uiTheme
@@ -722,7 +870,9 @@ Rectangle {
                         visible: text !== ""
                         text: remoteSession.connected ? (remoteSession.minimized ? "远控窗口已最小化。" : "远控窗口已打开。")
                             : workbench.localUnavailable ? (access.state.message || "正在检测 Tailscale…")
+                            : detail.tablet ? "请让 giantsRemote 在 iPad 前台运行。可双向传输文件，暂不支持远控 iPad。"
                             : workbench.hostUnavailable ? "对方账号已验证，当前设备没有可用的桌面接收服务。"
+                            : workbench.filePairSerial ? "正在连接设备…"
                             : !workbench.hasDevice ? "在另一台电脑上登录同一账号。两台电脑接入同一 Tailscale 网络后，设备会自动同步。"
                             : workbench.inProgress ? ""
                             : workbench.checkingPeer ? "正在验证对方的 giantsRemote 服务…"
@@ -750,6 +900,7 @@ Rectangle {
                         DetailLine {
                             title: detail.shown ? "连接地址" : "当前账号"
                             value: remoteSession.connected ? workbench.activeAddress
+                                 : detail.tablet ? workbench.selection.peerAddress
                                  : workbench.hasDevice ? workbench.selection.address
                                  : access.state.username || "已登录"
                             symbol: detail.shown ? "qrc:/jrc/icons/link.svg" : "qrc:/jrc/icons/circle-user-round.svg"
@@ -758,7 +909,7 @@ Rectangle {
                         DetailLine {
                             title: detail.shown ? "身份验证" : "Tailscale"
                             value: !detail.shown ? (access.state.network || "正在检测")
-                                 : remoteSession.connected ? "已配对"
+                                 : remoteSession.connected || (detail.tablet && detail.online) ? "已配对"
                                  : !detail.online ? "等待验证"
                                  : workbench.selection.paired ? "账号已验证，设备已配对" : "账号已验证，连接时自动配对"
                             symbol: detail.shown ? "qrc:/jrc/icons/shield-check.svg" : "qrc:/jrc/icons/wifi.svg"
@@ -768,12 +919,13 @@ Rectangle {
                     Heading {
                         Layout.topMargin: workbench.compact ? uiTheme.space16 : uiTheme.space32
                         font.pixelSize: uiTheme.fontSize(15)
-                        text: detail.shown ? "操作模式" : "通过地址添加"
+                        text: detail.tablet ? "文件传输" : detail.shown ? "操作模式" : "通过地址添加"
                     }
                     Note {
                         Layout.fillWidth: true
                         Layout.topMargin: uiTheme.space8
                         text: !detail.shown ? "如果设备没有自动出现，可以输入对方的 Tailscale IPv4 地址。"
+                            : detail.tablet ? "选择一个或多个文件后直接发送。也可在文件传输窗口粘贴或拖入文件。"
                             : workbench.controlMode ? "使用本机键盘和鼠标操作远程电脑。"
                             : "仅查看远程屏幕，不发送键盘和鼠标输入。"
                     }
@@ -786,7 +938,7 @@ Rectangle {
                         rowSpacing: uiTheme.space12
                         JRSegmentedControl {
                             theme: uiTheme
-                            visible: detail.shown
+                            visible: detail.shown && !detail.tablet
                             enabled: remoteSession.connected || !workbench.inProgress
                             model: ["控制模式", "观看模式"]
                             objectNames: ["workbenchControlMode", "workbenchWatchMode"]
@@ -799,12 +951,23 @@ Rectangle {
                             }
                         }
                         RowLayout {
-                            Layout.alignment: detail.shown && actions.columns > 1 ? Qt.AlignRight : Qt.AlignLeft
+                            Layout.alignment: detail.shown && !detail.tablet && actions.columns > 1 ? Qt.AlignRight : Qt.AlignLeft
                             spacing: uiTheme.space8
+                            JRButton {
+                                objectName: "workbenchSendTabletFiles"
+                                theme: uiTheme
+                                visible: detail.tablet && !workbench.localUnavailable
+                                enabled: detail.online && !transfers.picking
+                                primary: true
+                                text: "发送文件"
+                                icon.source: "qrc:/jrc/icons/plus.svg"
+                                onClicked: transfers.openFor(workbench.selection.peerAddress, workbench.selectedId, true)
+                            }
                             JRButton {
                                 objectName: "workbenchStartControl"
                                 theme: uiTheme
-                                visible: !remoteSession.connected && (!workbench.canStart || workbench.controlMode)
+                                visible: !remoteSession.connected && (!detail.tablet || workbench.localUnavailable)
+                                    && (!workbench.canStart || workbench.controlMode)
                                 enabled: workbench.inProgress || workbench.localUnavailable || !workbench.hasDevice || workbench.canStart
                                 primary: !workbench.inProgress
                                 text: workbench.reconnecting ? "取消恢复" : workbench.inProgress ? "取消连接"
@@ -858,7 +1021,7 @@ Rectangle {
                         }
                     }
                     ColumnLayout {
-                        visible: !workbench.compact
+                        visible: !workbench.compact && !detail.tablet
                         Layout.fillWidth: true
                         Layout.topMargin: uiTheme.space40
                         spacing: uiTheme.space12
@@ -978,6 +1141,84 @@ Rectangle {
         }
     }
 
+    Sheet {
+        id: updateSheet
+        objectName: "workbenchUpdateSheet"
+        property string digest: ""
+        onOpened: postponeUpdate.forceActiveFocus(Qt.PopupFocusReason)
+        onClosed: digest = ""
+        onVisibleChanged: if (visible && !access.state.loggedIn) close()
+        readonly property bool canApply: workbench.updateAvailable && digest === workbench.updateInfo.digest
+        contentItem: ColumnLayout {
+            spacing: uiTheme.space12
+            Heading {
+                Layout.fillWidth: true
+                text: updateSheet.canApply ? "是否更新 giantsRemote？" : "软件更新"
+            }
+            Note {
+                Layout.fillWidth: true
+                text: "当前版本  " + (workbench.updateInfo.current || "未知")
+                    + (workbench.updateAvailable ? "\n可用版本  " + workbench.updateInfo.version : "")
+            }
+            Note {
+                Layout.fillWidth: true
+                text: workbench.updateNotice || workbench.updateInfo.message || "正在检查可用版本…"
+            }
+            Note {
+                Layout.fillWidth: true
+                visible: updateSheet.canApply
+                text: (workbench.updateInfo.local ? "将使用本机已验证的更新包。" : "将通过 Tailscale 下载并验证更新包。")
+                    + (workbench.updateActiveSession ? "当前任务会保留，完成后可手动重启。" : "安装完成后自动重启 giantsRemote。")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: uiTheme.space8
+                JRButton {
+                    id: postponeUpdate
+                    theme: uiTheme
+                    text: updateSheet.canApply ? "暂不更新" : "关闭"
+                    onClicked: updateSheet.close()
+                }
+                JRButton {
+                    objectName: "workbenchCheckAgain"
+                    theme: uiTheme
+                    visible: !workbench.updateAvailable && !workbench.updateInfo.busy && !workbench.updateInfo.installed
+                    enabled: !access.busy && !workbench.updateInfo.checking
+                    text: workbench.updateInfo.checking ? "检查中…" : "重新检查"
+                    onClicked: workbench.checkForUpdate()
+                }
+                JRButton {
+                    objectName: "workbenchRestartUpdate"
+                    theme: uiTheme
+                    primary: true
+                    visible: !!workbench.updateInfo.installed
+                    enabled: !workbench.updateActiveSession
+                    text: "立即重启"
+                    onClicked: workbench.restartUpdatedApp()
+                }
+                JRButton {
+                    objectName: "workbenchConfirmUpdate"
+                    theme: uiTheme
+                    primary: true
+                    visible: workbench.updateAvailable
+                    enabled: !access.busy
+                    text: !updateSheet.canApply ? "查看新版" : workbench.updateActiveSession ? "更新，稍后重启" : "更新并重启"
+                    onClicked: {
+                        if (!updateSheet.canApply) {
+                            updateSheet.digest = workbench.updateInfo.digest
+                        } else {
+                            workbench.updateNotice = ""
+                            workbench.restartWhenInstalled = !workbench.updateActiveSession
+                            if (!access.request({command:"install-update", digest:updateSheet.digest})) {
+                                workbench.restartWhenInstalled = false
+                                workbench.updateNotice = "未能开始更新，请重试。"
+                            } else updateSheet.digest = ""
+                        }
+                    }
+                }
+            }
+        }
+    }
     Sheet {
         id: exitSheet
         objectName: "workbenchExitConfirm"
@@ -1316,6 +1557,7 @@ Rectangle {
                     primary: true
                     text: "应用"
                     onClicked: {
+                        remoteSession.discardRateHistory()
                         StreamingPreferences.width = [1280, 1920, 2560][resolution.currentIndex]
                         StreamingPreferences.height = [720, 1080, 1440][resolution.currentIndex]
                         StreamingPreferences.fps = [30, 60, 90, 144][refreshRate.currentIndex]

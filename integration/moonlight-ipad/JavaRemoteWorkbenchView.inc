@@ -6,6 +6,11 @@
 - (void)jrcSyncPeers;
 - (void)jrcForgetHost:(TemporaryHost *)host;
 - (void)jrcShowQuality;
+- (void)jrcSendFileTo:(TemporaryHost *)host;
+- (void)jrcSuperScreen:(TemporaryHost *)host;
+- (void)jrcBrowseFilesOn:(TemporaryHost *)host;
+- (void)jrcOpenInbox;
+- (void)jrcSelectionChanged;
 @end
 
 static UIImage *JRWorkbenchIcon(NSString *name) {
@@ -120,6 +125,9 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 
 @interface JRWorkbenchView : UIView <HostCallback, UITextFieldDelegate>
 @property (nonatomic, weak) id<JRWorkbenchDelegate> delegate;
+- (BOOL)isSelected:(TemporaryHost *)host;
+- (NSString *)currentIdentifier;
+- (void)showInboxStatus:(NSString *)status;
 - (void)showHosts:(NSArray<TemporaryHost *> *)hosts account:(NSString *)name status:(NSString *)status;
 @end
 
@@ -135,7 +143,7 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     UIStackView *_deviceRows;
     UILabel *_count;
     UISearchTextField *_search;
-    UIButton *_login, *_submit;
+    UIButton *_login, *_submit, *_inbox;
     UITextField *_username, *_password;
     UISwitch *_remember;
     UIButton *_sync;
@@ -190,7 +198,10 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     [_search addTarget:self action:@selector(renderDevices) forControlEvents:UIControlEventEditingChanged];
     _deviceRows = JRColumn(@[], 4);
     _sidebarSettings = JRWorkbenchButton(@"sliders-horizontal", @"串流设置", nil, NO, self, @selector(openSettings));
-    UIStackView *sidebarBody = JRColumn(@[header, _login, JRRule(), section, _search, _deviceRows, _sidebarSettings], 12);
+    _inbox = JRWorkbenchButton(@"clipboard", @"文件收件箱", nil, NO, self, @selector(openInbox));
+    _inbox.accessibilityIdentifier = @"workbenchInbox";
+    _inbox.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    UIStackView *sidebarBody = JRColumn(@[header, _login, _inbox, JRRule(), section, _search, _deviceRows, _sidebarSettings], 12);
     _sidebarScroll = JRScroller(sidebarBody, 16, 540);
     [_sidebar addSubview:_sidebarScroll];
     _add = [[UIComputerView alloc] initForAddWithCallback:self];
@@ -293,6 +304,7 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     if (!_current && _account.length) _showDetails = NO;
     _count.text = [NSString stringWithFormat:@"%lu", (unsigned long)_hosts.count];
     _sync.enabled = _account.length > 0;
+    _inbox.hidden = !_account.length;
     _search.hidden = _hosts.count <= 5;
     if (_search.hidden) {
         [_search resignFirstResponder];
@@ -372,6 +384,7 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
     if (![_hosts containsObject:host]) return;
     [self endEditing:YES];
     _current = host;
+    [self.delegate jrcSelectionChanged];
     _detailSnapshot = nil;
     _showDetails = YES;
     [self renderDevices];
@@ -448,10 +461,38 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
 }
 - (void)refresh { [self.delegate jrcSyncPeers]; }
 - (void)openSettings { [self.delegate jrcShowQuality]; }
+- (void)openInbox { [self.delegate jrcOpenInbox]; }
+
+- (void)showInboxStatus:(NSString *)status {
+    UIButtonConfiguration *button = _inbox.configuration;
+    if (button.subtitle == status || [button.subtitle isEqual:status]) return;
+    button.subtitle = status;
+    button.subtitleLineBreakMode = NSLineBreakByTruncatingTail;
+    _inbox.configuration = button;
+    _inbox.accessibilityValue = status;
+}
 - (void)removeDevice { if (_current) [self.delegate jrcForgetHost:_current]; }
 - (void)addHostClicked {
     if (_account.length) [self.delegate addHostClicked];
     else [self accountAction];
+}
+
+- (NSString *)currentIdentifier { return _current.uuid; }
+
+- (BOOL)isSelected:(TemporaryHost *)host {
+    return host && _current == host && [_hosts containsObject:host];
+}
+
+- (void)openSuperScreen {
+    if ([self isSelected:_current]) [self.delegate jrcSuperScreen:_current];
+}
+
+- (void)chooseFile {
+    if ([self isSelected:_current]) [self.delegate jrcSendFileTo:_current];
+}
+
+- (void)chooseRemoteFile {
+    if ([self isSelected:_current]) [self.delegate jrcBrowseFilesOn:_current];
 }
 
 - (void)startConnection:(UIButton *)sender {
@@ -541,6 +582,22 @@ static UIView *JRDetailLine(NSString *icon, NSString *title, NSString *value) {
         UIStackView *actions = _stackActions ? JRColumn(@[mode, connect], 12) : JRRow(@[mode, connect], 16);
         if (!_stackActions) actions.distribution = UIStackViewDistributionFillEqually;
         [_body addArrangedSubview:actions];
+        UIButton *screen = JRWorkbenchButton(@"monitor", @"超级屏 · iPad 4:3", nil, NO, self, @selector(openSuperScreen));
+        screen.accessibilityIdentifier = @"workbenchSuperScreen";
+        screen.accessibilityHint = @"连接前请求电脑创建适配 iPad 的扩展桌面。";
+        screen.enabled = online;
+        [_body addArrangedSubview:screen];
+        UIButton *send = JRWorkbenchButton(@"arrow-right", @"发送文件…", nil, NO, self, @selector(chooseFile));
+        send.accessibilityIdentifier = @"workbenchSendFile";
+        send.enabled = online && _current.pairState == PairStatePaired && _current.serverCert.length;
+        send.accessibilityHint = send.enabled ? @"选择文件和接收目录后即可发送。" : @"请先连接并配对此电脑。";
+        UIButton *browse = JRWorkbenchButton(@"search", @"浏览电脑文件…", nil, NO, self, @selector(chooseRemoteFile));
+        browse.accessibilityIdentifier = @"workbenchBrowseFiles";
+        browse.enabled = send.enabled;
+        browse.accessibilityHint = browse.enabled ? @"选择电脑文件并接收到本机。" : @"请先连接并配对此电脑。";
+        UIStackView *files = _stackActions ? JRColumn(@[send, browse], 4) : JRRow(@[send, browse], 16);
+        if (!_stackActions) files.distribution = UIStackViewDistributionFillEqually;
+        [_body addArrangedSubview:files];
     }
     [_body setCustomSpacing:28 afterView:_body.arrangedSubviews.lastObject];
     [_body addArrangedSubview:JRHeading(@"串流配置")];

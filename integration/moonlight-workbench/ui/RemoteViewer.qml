@@ -19,6 +19,7 @@ Window {
     property double connectedAt: 0
     property string hostName: ""
     property bool detailedNetwork: false
+    readonly property bool controlsVisible: center.visible
     property bool toolbarCollapsed: false
     readonly property bool inFullScreen: visibility === Window.FullScreen
     readonly property bool multipleScreens: group.screens.length > 1
@@ -79,7 +80,14 @@ Window {
         videoInput.release()
         workspace.closeGroup(group.id)
     }
-    onActiveChanged: if(!active){videoInput.release();services.syncSoon()}
+    onActiveChanged: {
+        if (!active) {
+            videoInput.release()
+            services.syncSoon()
+        } else if (screenViewport.visible && !center.visible && (!activeFocusItem || activeFocusItem === contentItem)) {
+            videoInput.forceActiveFocus()
+        }
+    }
     onVisibilityChanged: visibility => {
         if(visibility===Window.Minimized)videoInput.release()
         session.setContainerMinimized(workspace.allMinimized())
@@ -217,7 +225,8 @@ Window {
             JRIcon {
                 theme: viewer.theme
                 source: "qrc:/jrc/icons/wifi.svg"
-                color: viewer.session.connected ? theme.success : theme.secondaryLabel
+                color: !viewer.session.connected ? theme.secondaryLabel
+                       : viewer.session.metrics.congested ? theme.warning : theme.success
                 size: theme.smallIconSize
             }
             Label {
@@ -252,6 +261,7 @@ Window {
                 enabled: viewer.session.connected
                 onClicked: {
                     videoInput.release()
+                    videoInput.forceActiveFocus()
                     viewer.transferWindow.openFor(viewer.peerAddress, viewer.peerId)
                 }
             }
@@ -330,7 +340,9 @@ Window {
             id: videoInput
             objectName: "remoteVideoInput"
             anchors.fill: parent
+            focus: true
             session: viewer.session
+            clipboardPeer: viewer.services
             videoSink: video.videoSink
             region: {
                 const revision = viewer.workspace.canvasSize
@@ -342,6 +354,18 @@ Window {
             }
             contentRect: Qt.rect(screenViewport.x,screenViewport.y,screenViewport.width,screenViewport.height)
             controlling: screenViewport.visible && viewer.session.frames.available && viewer.session.mayControl
+            readonly property bool inputFocused: controlling && activeFocus && viewer.active && viewer.visible
+                                                   && viewer.visibility !== Window.Minimized && !center.visible
+            routeSystemKeys: inputFocused && viewer.appearanceSettings.forwardSystemKeys
+            Item {
+                objectName: "remoteCursorArea"
+                x: videoInput.contentRect.x
+                y: videoInput.contentRect.y
+                width: videoInput.contentRect.width
+                height: videoInput.contentRect.height
+                visible: videoInput.inputFocused && !viewer.appearanceSettings.showLocalCursor
+                HoverHandler { cursorShape: Qt.BlankCursor; blocking: false }
+            }
             onToggleControlRequested: viewer.session.setControl(!viewer.session.controlMode)
             onCloseRequested: viewer.close()
             onCopyRequested: {
@@ -385,7 +409,7 @@ Window {
             }
         }
         NetworkOverlay {
-            visible: viewer.detailedNetwork && screenViewport.visible && viewer.session.frames.available
+            visible: (viewer.detailedNetwork || center.previewNetwork) && screenViewport.visible && viewer.session.frames.available
             anchors.right: screenViewport.right
             anchors.bottom: screenViewport.bottom
             anchors.margins: viewer.theme.space12
@@ -429,6 +453,8 @@ Window {
                 anchors.centerIn: parent
                 width: parent.width - viewer.theme.space32
                 color: viewer.theme.overlayLabel
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
                 text: fileToast.error || "文件已加入队列，将保存到对方的接收目录。"
             }
         }

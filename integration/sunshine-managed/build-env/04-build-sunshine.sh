@@ -42,10 +42,13 @@ grep -q '"refusesUnmanagedLaunch":true' "$SRC/src/main.cpp"
 grep -q '"stableDisplayTarget":true' "$SRC/src/main.cpp"
 grep -q '"directDisplayCanvas":true' "$SRC/src/main.cpp"
 grep -q '"displaySwitchReconnect":true' "$SRC/src/main.cpp"
-test "$(git -C "$SRC" status --porcelain --untracked-files=no | wc -l)" -eq 22
+test "$(git -C "$SRC" status --porcelain --untracked-files=no | wc -l)" -eq 23
 grep -q 'jrcScreen' "$SRC"/src/nvhttp.cpp
 grep -q 'capture_canvas(selected_screen)' "$SRC"/src/platform/windows/display_vram.cpp
 
+cmp "$SRC/src/jrc_clipboard.hpp" "$ROOT/integration/sunshine-managed/desktop-services/jrc_clipboard.hpp"
+grep -q '/jrc/format' "$SRC"/src/nvhttp.cpp
+grep -q '/jrc/clipboard/v2' "$SRC"/src/nvhttp.cpp
 # Inherit any proxy already configured by the caller. Do not log addresses.
 export CPM_SOURCE_CACHE="$CPM_CACHE"
 mkdir -p "$BUILD" "$CPM_CACHE"

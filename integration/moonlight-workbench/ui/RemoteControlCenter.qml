@@ -9,6 +9,7 @@ JRPopover {
     objectName: "remoteControlCenter"
     required property Window remote
     property int section: 0
+    readonly property bool previewNetwork: visible && section === 2 && panelTransparency.pressed
     readonly property var session: remote.session
     readonly property var services: remote.services
     width: Math.min(remote.width - theme.space24, theme.controlCenterWidth)
@@ -36,23 +37,44 @@ JRPopover {
         color: center.theme.separator
     }
 
-    // Only transport format changes (or a target outside the negotiated budget)
-    // require a new handshake. Draft format settings never leak into live requests.
+    // Both independent windows observe the same in-flight format request.
+    readonly property var live: services.liveFormat
+    readonly property bool changing: live.pending
+    property string changeError: ""
     property bool automatic: false
     property bool pendingRate: false
     property bool rateQueued: false
     readonly property int rateKbps: Math.round(bitrate.value * 1000)
-    readonly property bool formatChanged: [720,1080,1440][resolution.currentIndex] !== StreamingPreferences.height
+    readonly property bool sizeChanged: [720,1080,1440][resolution.currentIndex] !== StreamingPreferences.height
         || [30,60,90,144][frameRate.currentIndex] !== StreamingPreferences.fps
-        || (colorMode.currentIndex === 1) !== StreamingPreferences.enableYUV444
+    readonly property bool colorChanged: (colorMode.currentIndex === 1) !== StreamingPreferences.enableYUV444
         || (colorMode.currentIndex === 2) !== StreamingPreferences.enableHdr
-    readonly property bool needsReconnect: pendingRate || formatChanged
+    readonly property bool needsReconnect: pendingRate || colorChanged || (!live.supported && sizeChanged)
     readonly property string rangeLabel: (session.liveBitrateMinimum / 1000).toFixed(1)
         + " – " + (session.liveBitrateLimit / 1000).toFixed(1) + " Mbps"
 
+    function syncSelection() {
+        const height = changing ? live.height : StreamingPreferences.height
+        const fps = changing ? live.fps : StreamingPreferences.fps
+        resolution.currentIndex = [720,1080,1440].indexOf(height)
+        frameRate.currentIndex = [30,60,90,144].indexOf(fps)
+    }
+    function chooseFormat() {
+        if (!session.connected || !live.supported) return
+        changeError = ""
+        const height = [720,1080,1440][resolution.currentIndex]
+        const fps = [30,60,90,144][frameRate.currentIndex]
+        const budget = automatic ? StreamingPreferences.getDefaultBitrate(
+            height * 16 / 9, height, fps, StreamingPreferences.enableYUV444) : 0
+        if (!services.setVideoFormat(height, fps, session.activeScreen, budget)) {
+            changeError = "显示器状态已变化，请稍后重试"
+            syncSelection()
+        }
+    }
+    onChangingChanged: if (visible && live.supported) syncSelection()
     onAboutToShow: {
-        resolution.currentIndex = StreamingPreferences.height === 720 ? 0 : StreamingPreferences.height === 1080 ? 1 : 2
-        frameRate.currentIndex = [30,60,90,144].indexOf(StreamingPreferences.fps)
+        changeError = ""
+        syncSelection()
         bitrate.value = StreamingPreferences.bitrateKbps / 1000
         colorMode.currentIndex = StreamingPreferences.enableHdr ? 2 : StreamingPreferences.enableYUV444 ? 1 : 0
         automatic = remote.qualitySettings.automatic
@@ -104,6 +126,7 @@ JRPopover {
 
     contentItem: Flickable {
         id: scroller
+        interactive: !panelTransparency.pressed
         contentHeight: contentColumn.implicitHeight
         contentWidth: width
         boundsBehavior: Flickable.StopAtBounds
@@ -180,7 +203,7 @@ JRPopover {
                         theme: center.theme
                         Accessible.name: "根据网络自动调整码率"
                         checked: center.automatic
-                        enabled: center.session.connected
+                        enabled: center.session.connected && !center.changing
                         onClicked: {
                             center.automatic = checked
                             if (!checked && center.session.liveBitrateSupported) {
@@ -193,6 +216,7 @@ JRPopover {
                 }
                 JRSegmentedControl {
                     objectName: "remoteRatePresets"
+                    enabled: center.session.connected && !center.changing
                     Layout.fillWidth: true
                     theme: center.theme
                     model: ["高清 8M", "超清 14M", "原画 30M"]
@@ -221,7 +245,7 @@ JRPopover {
                     from: 1
                     to: 100
                     stepSize: 0.5
-                    enabled: center.session.connected
+                    enabled: center.session.connected && !center.changing
                     onMoved: {
                         center.automatic = false
                         center.rateQueued = true
@@ -250,6 +274,7 @@ JRPopover {
                             Accessible.name: "分辨率"
                             Layout.fillWidth: true
                             model: ["720p", "1080p", "1440p (2K)"]
+                            onActivated: center.chooseFormat()
                         }
                     }
                     ColumnLayout {
@@ -264,6 +289,7 @@ JRPopover {
                             Accessible.name: "帧率"
                             Layout.fillWidth: true
                             model: ["30 FPS", "60 FPS", "90 FPS", "144 FPS"]
+                            onActivated: center.chooseFormat()
                         }
                     }
                 }
@@ -284,15 +310,16 @@ JRPopover {
                         Layout.fillWidth: true
                         color: center.needsReconnect ? center.theme.warning : center.theme.secondaryLabel
                         text: center.pendingRate ? (center.session.liveBitrateSupported ? "超出实时范围，需重新连接" : "对端需要重新连接才能调节") :
-                              center.formatChanged ? "更改画面格式需重新连接" :
-                              center.automatic ? "随网络调整，拖动滑块可切换为手动" : "更改分辨率、帧率或色彩时需要重新连接"
+                              center.colorChanged ? "更改色彩格式需重新连接" :
+                              !center.live.supported ? "对端未提供实时画质切换，升级两端后可用" :
+                              center.changeError || center.live.message || "分辨率与帧率更改后实时生效"
                     }
                     JRButton {
                         objectName: "remoteApplyQuality"
                         theme: center.theme
                         text: "重新连接"
                         visible: center.needsReconnect
-                        enabled: visible && center.session.connected
+                        enabled: visible && center.session.connected && !center.changing
                         primary: true
                         onClicked: center.applyFormat()
                     }
@@ -389,7 +416,7 @@ JRPopover {
                     Body { Layout.fillWidth: true; text: "背景透明度" }
                     Body {
                         color: center.theme.accentLabel
-                        text: (panelTransparency.enabled ? Math.round(panelTransparency.value) : 0) + "%"
+                        text: Math.round(panelTransparency.value) + "%"
                     }
                 }
                 JRSlider {
@@ -401,22 +428,53 @@ JRPopover {
                     from: 0
                     to: 100
                     stepSize: 1
-                    enabled: !center.theme.solidMaterials
+                    live: true
+                    snapMode: Slider.SnapAlways
                     value: center.remote.appearanceSettings.networkTransparency
                     onMoved: center.remote.appearanceSettings.networkTransparency = Math.round(value)
                 }
                 Caption {
                     Layout.fillWidth: true
                     color: center.theme.secondaryLabel
-                    text: center.theme.solidMaterials ? "已启用减少透明度或增强对比度，面板保持不透明。"
-                          : "调至 100% 时只显示文字。"
+                    text: center.remote.detailedNetwork ? "0% 为实色背景，100% 只显示文字。"
+                           : "拖动可预览。开启详细网络状态后常驻显示。"
                 }
                 Divider {}
                 JRSettingsRow {
                     theme: center.theme
-                    title: "文本剪贴板"
-                    description: center.services.clipboardStatus
-                    JRIcon { theme: center.theme; source: "qrc:/jrc/icons/clipboard.svg"; color: theme.secondaryLabel }
+                    title: "同步剪贴板"
+                    description: center.services.clipboardStatus + (center.services.clipboardEnabled && center.session.mayControl ? "\n控制期间后台也会同步" : "")
+                    JRSwitch {
+                        objectName: "remoteClipboardSync"
+                        theme: center.theme
+                        Accessible.name: "同步文本、图片和富文本"
+                        checked: center.services.clipboardEnabled
+                        enabled: center.session.mayControl
+                        onClicked: center.services.clipboardEnabled = checked
+                    }
+                }
+                Divider {}
+                JRSettingsRow {
+                    theme: center.theme
+                    title: "转发系统快捷键"
+                    description: "Win、Alt 组合键和截屏键。按 F8 切换观看模式。"
+                    JRSwitch {
+                        theme: center.theme
+                        Accessible.name: "转发系统快捷键"
+                        checked: center.remote.appearanceSettings.forwardSystemKeys
+                        onClicked: center.remote.appearanceSettings.forwardSystemKeys = checked
+                    }
+                }
+                JRSettingsRow {
+                    theme: center.theme
+                    title: "显示本机光标"
+                    description: "远端光标不可见时可开启"
+                    JRSwitch {
+                        theme: center.theme
+                        Accessible.name: "显示本机光标"
+                        checked: center.remote.appearanceSettings.showLocalCursor
+                        onClicked: center.remote.appearanceSettings.showLocalCursor = checked
+                    }
                 }
             }
         }

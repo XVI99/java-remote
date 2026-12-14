@@ -29,7 +29,10 @@ final class VirtualDisplayBroker implements AutoCloseable {
         this.target = target;
     }
 
-    static VirtualDisplayBroker open() throws IOException {
+    static VirtualDisplayBroker open() throws IOException { return open("wide"); }
+
+    static VirtualDisplayBroker open(String preset) throws IOException {
+        Win32DisplayTopology.Mode.superScreen(preset);
         if (!NativeDisplays.supportsPlatform()) throw new IOException("超级屏需要 Windows x64。");
         var packageState = VirtualDisplayPackage.detect();
         if (packageState != VirtualDisplayPackage.State.REVIEWED) throw new IOException(packageState.label);
@@ -44,7 +47,7 @@ final class VirtualDisplayBroker implements AutoCloseable {
         Pointer worker = null;
         boolean transferred = false;
         try {
-            worker = elevate(app.launcher(), owner, token, null);
+            worker = elevate(app.launcher(), owner, token, null, preset);
             var result = channel.awaitReply(worker, READY_TIMEOUT);
             if (!result.ok()) throw new IOException(result.message());
             var target = VirtualDisplayBinding.parse(result.message());
@@ -76,7 +79,7 @@ final class VirtualDisplayBroker implements AutoCloseable {
         Path source = Files.createTempDirectory("JavaRemote-vdd-stage-").toRealPath();
         try (var channel = VirtualDisplayChannel.attach(token, true)) {
             VirtualDisplayPackage.extractReviewedArchive(archive, source);
-            Pointer worker = elevate(app.launcher(), owner, token, source);
+            Pointer worker = elevate(app.launcher(), owner, token, source, null);
             try {
                 var result = channel.awaitReply(worker, DRIVER_TIMEOUT);
                 if (!result.ok()) throw new IOException(result.message());
@@ -119,14 +122,15 @@ final class VirtualDisplayBroker implements AutoCloseable {
     static int runHelper(String[] args) {
         if (!NativeDisplays.supportsPlatform() || args.length == 0) return 1;
         boolean staging = STAGE_OPTION.equals(args[0]);
-        if (staging ? args.length != 5 : !OPTION.equals(args[0]) || args.length != 4) return 1;
+        if (staging ? args.length != 5 : !OPTION.equals(args[0]) || !(args.length == 4 || args.length == 5 && "tablet".equals(args[4]))) return 1;
         try {
             var expected = new SunshineRecovery.Owner(Long.parseLong(args[1]), Long.parseLong(args[2]));
             Path launcher = SunshineRecovery.AppImage.locate().launcher();
             try (var owner = SunshineRecovery.open(expected)) {
                 if (owner == null || owner.exited(0) || !runsLauncher(expected.pid(), launcher)) return 1;
                 try (var channel = VirtualDisplayChannel.attach(args[3], false)) {
-                    return staging ? stageDriver(owner, channel, Path.of(args[4])) : ownDisplay(owner, channel);
+                    return staging ? stageDriver(owner, channel, Path.of(args[4])) : ownDisplay(owner, channel,
+                            Win32DisplayTopology.Mode.superScreen(args.length == 5 ? args[4] : "wide"));
                 }
             }
         } catch (IOException | RuntimeException | LinkageError failure) {
@@ -155,12 +159,13 @@ final class VirtualDisplayBroker implements AutoCloseable {
         return executable.isPresent() && Path.of(executable.get()).toRealPath().equals(launcher);
     }
 
-    private static int ownDisplay(SunshineRecovery.WatchedProcess owner, VirtualDisplayChannel channel) throws IOException {
+    private static int ownDisplay(SunshineRecovery.WatchedProcess owner, VirtualDisplayChannel channel,
+                                  Win32DisplayTopology.Mode mode) throws IOException {
         if (channel.stopping(owner.handle())) return 1;
         boolean announced = false;
         try {
             InteractiveDesktopCheck.requireUnlockedDefault();
-            VirtualDisplaySession session = VirtualDisplaySession.open();
+            VirtualDisplaySession session = VirtualDisplaySession.open(mode);
             try (session) {
                 if (!channel.stopping(owner.handle())) {
                     channel.reply(true, session.bindCapture().selection());
@@ -183,11 +188,12 @@ final class VirtualDisplayBroker implements AutoCloseable {
         }
     }
 
-    private static Pointer elevate(Path launcher, SunshineRecovery.Owner owner, String token, Path driverSource) throws IOException {
+    private static Pointer elevate(Path launcher, SunshineRecovery.Owner owner, String token, Path driverSource, String preset) throws IOException {
         int initialized = Ole.INSTANCE.CoInitializeEx(null, 6); // Apartment-threaded, disable OLE1 DDE.
         if (initialized < 0) throw new IOException("无法初始化 Windows 权限确认。");
         String command = (driverSource == null ? OPTION : STAGE_OPTION) + " " + owner.pid() + " " + owner.started() + " " + token;
         if (driverSource != null) command += " \"" + driverSource + "\"";
+        else if ("tablet".equals(preset)) command += " tablet";
         try (var request = new Memory(112); var verb = wide("runas"); var file = wide(launcher.toString());
                 var arguments = wide(command);
                 var directory = wide(launcher.getParent().toString())) {

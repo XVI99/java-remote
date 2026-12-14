@@ -41,20 +41,69 @@ def main():
             raise ValueError(f"Expected one locked Common C fragment in {name}.")
         pending[path] = before.replace(original, replacement, 1)
 
-    replace_common("src/ControlStream.c", "static atomic_uint lastEnetRtt;", """static atomic_uint lastEnetRtt;
-static atomic_uint jrcLossReport;
+    # Only a verification build can impair its own loopback receive queue.
+    # Always stage the locked original for a non-verification rebuild.
+    receive = "    bool encrypted;\n\n    encrypted = !!(EncryptionFeaturesEnabled & SS_ENC_VIDEO);"
+    replace_common("src/VideoStream.c", receive, receive + ("""
+    const bool testBlackout = RemoteAddr.ss_family == AF_INET &&
+        ntohl(((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr) == INADDR_LOOPBACK &&
+        getenv("JRC_WORKBENCH_VERIFY_LOOPBACK") && getenv("JRC_WORKBENCH_VERIFY_PACKET_LOSS");
+""" if options.verify else ""))
+    if options.verify:
+        anchor = "            firstDataTimeMs = PltGetMillis();\n        }"
+        replace_common("src/VideoStream.c", anchor, anchor + """
+        // Drop real datagrams (including parity) for ten 120 ms bursts.
+        // No modification to the sender, NIC, OS queues or rate reports.
+        if (testBlackout) {
+            uint64_t age = PltGetMillis() - firstDataTimeMs;
+            if (age >= 8000 && age < 18000 && age % 1000 < 120) {
+                continue;
+            }
+        }""")
+
+    # The pinned video queue exports these atomics but never increments
+    # them. Record only completed recovery and final frame abandonment,
+    # never a speculative prediction that out-of-order packets could undo.
+    drop = "            // Report the final status of the FEC queue before dropping this frame"
+    for branch in ("if (queue->pendingFecBlockList.count != 0) {", "if (fecCurrentBlockNumber != expectedFecBlockNumber) {"):
+        anchor = "        " + branch + "\n" + drop
+        replace_common("src/RtpVideoQueue.c", anchor, anchor +
+                       "\n            atomic_fetch_add_explicit(&queue->stats.packetCountFecFailed, 1, memory_order_relaxed);")
+    recovered = "        if (reconstructFrame(queue) == 0) {"
+    replace_common("src/RtpVideoQueue.c", recovered, recovered + """
+            if (queue->bufferDataPackets > queue->receivedDataPackets) {
+                atomic_fetch_add_explicit(&queue->stats.packetCountFecRecovered,
+                    queue->bufferDataPackets - queue->receivedDataPackets, memory_order_relaxed);
+            }""")
+    replace_common("src/ControlStream.c", "#define CONN_STATUS_SAMPLE_PERIOD 3000", """#define CONN_STATUS_SAMPLE_PERIOD 3000
+// Publish the monotonic millisecond stamp and the report as one atomic snapshot.
+static atomic_ullong jrcLossReport;
+static uint32_t jrcIntervalBase;
 uint32_t LiJavaRemoteLossReport(void) {
-    return atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+    const uint64_t snapshot = atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+    const uint32_t age = (uint32_t)PltGetMillis() - (uint32_t)(snapshot >> 32);
+    return age < 2u * CONN_STATUS_SAMPLE_PERIOD ? (uint32_t)snapshot : 0;
 }""")
     replace_common("src/ControlStream.c", "    atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);",
                    """    atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);
+    jrcIntervalBase = 0;
     atomic_store_explicit(&jrcLossReport, 0, memory_order_relaxed);""")
-    replace_common("src/ControlStream.c", "            lastIntervalLossPercentage = frameLossPercent;",
-                   """            lastIntervalLossPercentage = frameLossPercent;
-            if (intervalTotalFrameCount >= 10 && frameLossPercent >= 0 && frameLossPercent <= 100) {
-                uint32_t sequence = (atomic_load_explicit(&jrcLossReport, memory_order_relaxed) >> 8) + 1;
-                atomic_store_explicit(&jrcLossReport, (sequence << 8) | (uint32_t)frameLossPercent, memory_order_relaxed);
-            }""")
+    replace_common("src/ControlStream.c", "        intervalStartTimeMs = now;", """
+        // Upstream counts the frame index jump after a pause in the next interval.
+        // Keep its status callbacks untouched but exclude the gap for rate control.
+        const uint32_t sampledFrames = lastSeenFrame - jrcIntervalBase;
+        if (intervalTotalFrameCount != 0 && sampledFrames >= 10 &&
+            intervalGoodFrameCount >= 0 && (uint32_t)intervalGoodFrameCount <= sampledFrames &&
+            now - intervalStartTimeMs <= 2u * CONN_STATUS_SAMPLE_PERIOD) {
+            const uint32_t loss = 100u - (uint32_t)((uint64_t)intervalGoodFrameCount * 100u / sampledFrames);
+            // Retain the sequence across expired intervals. Zero means no report.
+            const uint32_t previous = (uint32_t)atomic_load_explicit(&jrcLossReport, memory_order_relaxed);
+            const uint32_t next = (previous & 0xffffff00u) + 0x100u;
+            const uint32_t report = (next ? next : 0x100u) | loss;
+            atomic_store_explicit(&jrcLossReport, (now << 32) | report, memory_order_relaxed);
+        }
+        jrcIntervalBase = now - intervalStartTimeMs > 2u * CONN_STATUS_SAMPLE_PERIOD ? frameIndex - 1u : lastSeenFrame;
+        intervalStartTimeMs = now;""")
     control_anchor = "// Called by the input stream to send a packet for Gen 5+ servers"
     replace_common("src/ControlStream.c", control_anchor, """int LiJavaRemoteRateSupported(void) {
     return IS_SUNSHINE() && encryptedControlStream && (SunshineFeatureFlags & 0x08000000u) &&
@@ -69,8 +118,12 @@ int LiSendJavaRemoteMode(int control) {
                                 ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
 }
 
+int LiJavaRemoteMinimumRate(void) {
+    return LiJavaRemoteRateSupported() && (SunshineFeatureFlags & 0x02000000u) ? 100 : 200;
+}
+
 int LiSendJavaRemoteRate(uint16_t permille) {
-    if (!LiJavaRemoteRateSupported() || permille < 200 || permille > 1000) return LI_ERR_UNSUPPORTED;
+    if (!LiJavaRemoteRateSupported() || permille < LiJavaRemoteMinimumRate() || permille > 1000) return LI_ERR_UNSUPPORTED;
     const uint8_t request[] = { (uint8_t)(permille >> 8), (uint8_t)permille };
     return sendMessageAndForget(0x4a73, sizeof(request), request, CTRL_CHANNEL_GENERIC,
                                 ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
@@ -222,9 +275,7 @@ int LiSendJavaRemoteCanvasPick(uint16_t x, uint16_t y) {
     height = settings.value(SER_HEIGHT, hasSavedResolution ? 1080 : 1440).toInt();
     fps = settings.value(SER_FPS, 60).toInt();
     enableYUV444 = settings.value(SER_YUV444, false).toBool();
-    const int defaultBitrate = width == 2560 && height == 1440 && fps == 60 && !enableYUV444
-            ? 32000 : getDefaultBitrate(width, height, fps, enableYUV444);
-    bitrateKbps = settings.value(SER_BITRATE, defaultBitrate).toInt();""")
+    bitrateKbps = settings.value(SER_BITRATE, getDefaultBitrate(width, height, fps, enableYUV444)).toInt();""")
     verify_declaration = 'class QObject;\nvoid startWorkbenchProbe(QObject* root);\nint runWorkbenchViewerFixture();\n'
     verify_hook = '\n        if (qEnvironmentVariableIsEmpty("JRC_WORKBENCH_SESSION_KEY")) startWorkbenchProbe(engine.rootObjects().first());'
     image_started = '        if (engine.rootObjects().isEmpty())\n            return -1;'
@@ -377,6 +428,7 @@ NvHTTP::startApp""")
                 {"online", computer->state == NvComputer::CS_ONLINE},
                 {"paired", computer->pairState == NvComputer::PS_PAIRED},
                 {"address", computer->activeAddress.toString()},
+                {"hasCertificate",!computer->serverCert.isNull()},
                 {"certificate",QString::fromLatin1(QCryptographicHash::hash(computer->serverCert.toDer(),QCryptographicHash::Sha256).toHex())}};
     }
     return {};
@@ -530,6 +582,7 @@ int AppModel::getDirectLaunchAppIndex()""")
 #include "workbench/StreamPolicy.hpp"
 #include "workbench/PairedDesktopClient.hpp"
 extern "C" int LiJavaRemoteRateSupported(void);
+extern "C" int LiJavaRemoteMinimumRate(void);
 extern "C" int LiSendJavaRemoteMode(int control);
 extern "C" int LiSendJavaRemoteRate(uint16_t permille);
 extern "C" uint32_t LiJavaRemoteLossReport(void);
@@ -764,7 +817,7 @@ void SdlInputHandler::handleMouseMotionEvent""")
     Uint64 workbenchTelemetryAt = 0;
     const bool workbenchLiveRate = sharedViewer && LiJavaRemoteRateSupported();
     if (workbenchLiveRate) workbenchChannel.setRateLimit(m_StreamConfig.bitrate);
-    StreamPolicy::LiveRate workbenchRate(workbenchLiveRate && qEnvironmentVariableIntValue("JRC_WORKBENCH_ADAPTIVE") == 1);
+    auto workbenchRate = StreamPolicy::workerRate(workbenchLiveRate,m_StreamConfig.bitrate,LiJavaRemoteMinimumRate());
 #ifdef JRC_WORKBENCH_VERIFICATION
     const bool workbenchLoopback = qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK") &&
         m_Computer->activeAddress.toString() == QStringLiteral("127.0.0.1:54989");
@@ -892,21 +945,23 @@ void SdlInputHandler::handleMouseMotionEvent""")
                 RTP_VIDEO_STATS statistics{};
                 LiGetRTPVideoStats(&statistics);
                 workbenchChannel.telemetry(measured ? int(rtt) : -1, measured ? int(jitter) : -1,
-                                           statistics.packetCountVideo, statistics.packetCountFecFailed);
+                                           statistics.packetCountVideo, statistics.packetCountFecFailed, statistics.packetCountFecRecovered);
                 auto report = LiJavaRemoteLossReport();
 #ifdef JRC_WORKBENCH_VERIFICATION
                 // Drive the real control path with one simulated bad interval, then healthy intervals.
-                if (workbenchLoopback) {
+                if (workbenchLoopback && !qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_PACKET_LOSS") &&
+                        !qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_CLEAN")) {
                     const auto interval = uint32_t((workbenchTelemetryAt - fixtureStart) / 3000);
                     report = (interval << 8) | (interval == 3 ? 12 : 0);
                 }
 #endif
-                if (workbenchLiveRate) {
-                    const int next = workbenchRate.update(workbenchTelemetryAt, workbenchChannel.takeRate(), report,
-                        measured ? int(rtt) : -1, measured ? int(jitter) : -1);
-                    if (next && LiSendJavaRemoteRate(uint16_t(next)) == 0) workbenchRate.markSent(workbenchTelemetryAt);
-                }
-                workbenchChannel.rateTelemetry(workbenchRate.automatic(), report ? int(report & 255) : -1, workbenchRate.ratio());
+                const int next = workbenchRate.update(workbenchTelemetryAt, workbenchLiveRate ? workbenchChannel.takeRate() : 0,
+                    report, measured ? int(rtt) : -1, measured ? int(jitter) : -1,
+                    statistics.packetCountVideo, statistics.packetCountFecRecovered, statistics.packetCountFecFailed);
+                if (workbenchLiveRate && next && LiSendJavaRemoteRate(uint16_t(next)) == 0)
+                    workbenchRate.markSent(workbenchTelemetryAt);
+                workbenchChannel.rateTelemetry(workbenchRate.automatic(), workbenchRate.loss(workbenchTelemetryAt),
+                    workbenchRate.ratio(), workbenchRate.congested(workbenchTelemetryAt), workbenchRate.sentAdaptiveRatio());
             }
         }
         if (workbenchPickHintUntil.time_since_epoch().count() &&
@@ -1022,10 +1077,20 @@ void SdlInputHandler::handleMouseMotionEvent""")
     qsb = ROOT / "tools" / "qt-msvc" / "sdk" / "bin" / "qsb.exe"
     if not qsb.is_file():
         raise SystemExit("Qt 6.12 MSVC Shader Tools (qsb.exe) are required for the workbench glass material.")
-    shutil.copytree(INTEGRATION / "ui", workbench, dirs_exist_ok=True)
+    # A checkout or a concurrent edit may have a timestamp older than a
+    # previously generated qmlcache object. Stamp the staged files on copy
+    # so resources, cached bindings and native headers are always in sync.
+    shutil.copytree(INTEGRATION / "ui", workbench, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    shutil.copyfile(INTEGRATION.parent / "sunshine-managed/desktop-services/jrc_clipboard.hpp",
+                    workbench / "jrc_clipboard.hpp")
     # Keep the two native clients on exactly the same, portable rate controller.
     shutil.copyfile(INTEGRATION.parent / "moonlight-ipad/JavaRemoteStreamRate.inc",
                     workbench / "JavaRemoteStreamRate.inc")
+    shutil.copyfile(INTEGRATION.parent / "moonlight-ipad/JavaRemoteTransferPacing.h",
+                    workbench / "JavaRemoteTransferPacing.h")
+    clip = workbench / "ClipboardExchange.hpp"
+    clip.write_text(clip.read_text(encoding="utf-8").replace(
+        '"../../moonlight-ipad/JavaRemoteTransferPacing.h"', '"JavaRemoteTransferPacing.h"'), encoding="utf-8", newline="\n")
     policy = workbench / "StreamPolicy.hpp"
     policy.write_text(policy.read_text(encoding="utf-8").replace(
         '"../../moonlight-ipad/JavaRemoteStreamRate.inc"', '"JavaRemoteStreamRate.inc"'), encoding="utf-8", newline="\n")

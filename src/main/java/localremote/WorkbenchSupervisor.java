@@ -22,6 +22,7 @@ import javax.swing.Timer;
 final class WorkbenchSupervisor {
     // The wrapped event loop returns this on a clean exit. Forced termination may return zero.
     static final int CLEAN_EXIT = 0x4a52;
+    static final int UPDATED_EXIT = 0x4a53;
     static final long WINDOW_MS = 120_000;
     private static final int[] DELAYS = {3, 6, 12};
     private static final String ALREADY_RUNNING = "giantsRemote 工作台已在运行。\n"
@@ -35,16 +36,31 @@ final class WorkbenchSupervisor {
         var builder = new ProcessBuilder(client.toString()).directory(client.getParent().toFile())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
         builder.environment().put("JRC_WORKBENCH_SUPERVISED", "1");
+        var updated = new AtomicBoolean();
         try (var lease = claim(root)) {
             // Older packages predate the lease. Check once, before starting our first client.
             try (var processes = ProcessHandle.allProcesses()) {
                 if (processes.anyMatch(process -> runningWorkbench(root, client, process)))
                     throw new IOException(ALREADY_RUNNING);
             }
-            supervise(() -> builder.start().waitFor(), WorkbenchSupervisor::countdown,
+            supervise(() -> {
+                int status=builder.start().waitFor();
+                if(status!=UPDATED_EXIT)return status;
+                updated.set(true);
+                return CLEAN_EXIT;
+            }, WorkbenchSupervisor::countdown,
                     () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            return;
+        }
+        if(updated.get()){
+            // Wait for the old client to exit and drop the workbench lock first.
+            try(var updates=DeviceUpdates.load()){
+                if(updates==null)throw new IOException("无法验证新版启动文件。");
+                var exe=updates.verifiedRestart();
+                new ProcessBuilder(exe.toString()).directory(exe.getParent().toFile()).start();
+            }
         }
     }
 

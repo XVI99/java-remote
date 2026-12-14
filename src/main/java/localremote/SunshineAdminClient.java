@@ -32,7 +32,9 @@ final class SunshineAdminClient {
         PhysicalCapture capture(){return privacy.capture();}
     }
     record PendingPairing(String id, String name, String address,String certificate) {}
-    record Client(String id, String name, boolean enabled) {}
+    record Client(String id, String name, boolean enabled, String fingerprint) {
+        Client(String id,String name,boolean enabled) { this(id,name,enabled,""); }
+    }
     record Devices(List<PendingPairing> pending, List<Client> clients) {}
 
     private enum Route {
@@ -180,7 +182,9 @@ final class SunshineAdminClient {
                     || !(row.get("name") instanceof String name) || !(row.get("enabled") instanceof Boolean enabled)) {
                 throw new IOException("配对设备记录格式无效。");
             }
-            clients.add(new Client(id, name, enabled));
+            String fingerprint = row.get("certificate") instanceof String hash && hash.matches("[A-Fa-f0-9]{64}")
+                    ? hash.toLowerCase(java.util.Locale.ROOT) : "";
+            clients.add(new Client(id, name, enabled, fingerprint));
         }
         return List.copyOf(clients);
     }

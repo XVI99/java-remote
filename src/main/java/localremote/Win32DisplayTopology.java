@@ -61,6 +61,16 @@ final class Win32DisplayTopology {
     record Mode(int width, int height, int hz) {
         static final Mode QHD_60 = new Mode(2560, 1440, 60);
 
+        static final Mode TABLET_60 = new Mode(1920, 1440, 60);
+
+        static Mode superScreen(String preset) throws IOException {
+            return switch (preset) {
+                case "wide" -> QHD_60;
+                case "tablet" -> TABLET_60;
+                default -> throw new IOException("未知的超级屏模式。");
+            };
+        }
+
         boolean matches(Output output) {
             var signal = output.signal();
             return width == output.desktop().width() && height == output.desktop().height()

@@ -125,6 +125,10 @@ try {
     Invoke-JdkTool $javac $javacArgs
     Copy-Item -LiteralPath (Join-Path $root 'src\main\resources\web') -Destination $classes -Recurse
 
+    if ($env:GIANTSREMOTE_RELEASE_INFO) {
+        [IO.File]::WriteAllText((Join-Path $classes 'windows-update.json'), $env:GIANTSREMOTE_RELEASE_INFO, [Text.UTF8Encoding]::new($false))
+    }
+
     # Keep the original JNA jar (including licenses); its relative manifest entry is
     # resolved both by the app launcher and by the worker started with java.class.path.
     Copy-Item -LiteralPath $jna -Destination $inputDir

@@ -11,9 +11,10 @@ $tests = Join-Path $PSScriptRoot 'build\test-classes'
 New-Item -ItemType Directory -Force $tests | Out-Null
 $suites = @('CoreTest', 'NetworkBridgeTest', 'PrivacyControllerTest', 'TailnetRtcCandidatesTest', 'NativeVideoCheckTest', 'DesktopVideoProfileTest', 'DesktopVideoSessionTest', 'CaptureModeLifecycleTest', 'TailscaleStatusTest', 'SunshineCredentialsTest', 'SunshineManagedProfileTest', 'SunshineBackendTest', 'SunshineDevicesTest', 'SunshineWindowsJobTest')
 $suites += @('VirtualDisplaySessionTest', 'VirtualDisplayChannelTest', 'VirtualDisplayModeTest', 'VirtualDisplayHeadlessTest',
-    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest', 'WorkbenchSupervisorTest')
-$suites += @('TransferStorageTest', 'FileTransfersTest', 'TransferClipboardTest')
-$compileSuites = $suites + @('SunshineTestFixture') # shared fixture, no main()
+    'VirtualDisplayPrivacyTest', 'SunshineUpgradeTest', 'UserAccountTest', 'AccountPeersTest', 'WorkbenchSupervisorTest', 'DeviceUpdatesTest')
+$suites += @('TransferStorageTest', 'FileTransfersTest', 'TabletTransferTest', 'TransferClipboardTest')
+$suites += @('BrowserTransferTest', 'ControlPairHistoryTest')
+$compileSuites = $suites + @('SunshineTestFixture','FileIdentityFixture') # shared fixture, no main()
 $testSources = $compileSuites | ForEach-Object { Join-Path $PSScriptRoot ('src\test\java\localremote\' + $_ + '.java') }
 & javac -encoding UTF-8 --release 17 -cp $classes -d $tests @testSources
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }

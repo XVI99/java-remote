@@ -82,8 +82,9 @@ Control {
                     elide: Text.ElideRight
                     font.pixelSize: segment.font.pixelSize
                     font.weight: segment.checked ? Font.DemiBold : Font.Normal
-                    color: !segment.enabled ? control.theme.disabled : segment.checked || segment.hovered
-                           ? control.theme.label : control.theme.secondaryLabel
+                    color: !control || !control.theme ? "transparent"
+                           : !segment.enabled ? control.theme.disabled
+                           : segment.checked || segment.hovered ? control.theme.label : control.theme.secondaryLabel
                 }
                 background: Rectangle {
                     radius: control.theme.fieldRadius

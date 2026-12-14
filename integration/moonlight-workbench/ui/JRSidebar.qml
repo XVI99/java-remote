@@ -19,6 +19,7 @@ Rectangle {
         : devices.filter(device => device.name.toLowerCase().includes(query) || device.address.includes(query))
     signal openAccount()
     signal addDevice()
+    signal syncDevices()
     signal selectDevice(string deviceId)
 
     implicitWidth: theme.sidebarWidth
@@ -74,7 +75,7 @@ Rectangle {
             Layout.rightMargin: sidebar.theme.space12
             Text {
                 Layout.fillWidth: true
-                text: "我的设备"
+                text: sidebar.account.syncing ? "正在同步设备…" : "我的设备"
                 color: sidebar.theme.secondaryLabel
                 font.pixelSize: sidebar.theme.captionSize
                 font.weight: Font.DemiBold
@@ -85,6 +86,14 @@ Rectangle {
                 color: sidebar.theme.secondaryLabel
                 font.pixelSize: sidebar.theme.captionSize
                 Accessible.name: sidebar.devices.length + " 台设备"
+            }
+            JRIconButton {
+                theme: sidebar.theme
+                objectName: "workbenchSyncDevices"
+                text: "通过 Tailscale 同步设备"
+                icon.source: "qrc:/jrc/icons/refresh-cw.svg"
+                enabled: !sidebar.locked && !sidebar.account.syncing && !!sidebar.account.loggedIn
+                onClicked: sidebar.syncDevices()
             }
         }
         JRTextField {
@@ -151,6 +160,7 @@ Rectangle {
                 online: (selected && sidebar.connected) || (!!modelData.online && sidebar.account.outgoing !== false)
                 availability: selected && sidebar.connected ? "已连接"
                              : sidebar.account.outgoing === false ? "等待网络"
+                             : online && modelData.tabletFiles === true ? "在线 · 可传文件"
                              : online && modelData.host === false ? "在线 · 暂不可控"
                              : online ? "在线" : sidebar.checking ? "正在验证" : "离线"
                 focusPolicy: Qt.NoFocus

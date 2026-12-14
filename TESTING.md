@@ -9,6 +9,12 @@
 
     java -cp "build\classes;build\test-classes" localremote.TransferStorageTest --sparse
     python integration/moonlight-workbench/verification/transfer_ui.py
+    .\integration\moonlight-workbench\verification\test-network.ps1 -Sweep -Stress
+    .\integration\moonlight-workbench\verification\test-rate-recovery.ps1
+
+文件测试只使用临时目录、一次性测试证书和本机回环。两个设备从空列表开始，一侧读取模拟的 Tailscale 在线列表后，双方必须在无需手动添加地址的情况下完成身份验证。测试分别核对两侧的本机与远端目录、双向传输的落盘内容、权限撤销、路径边界、同名冲突及 iPad 前台收件。
+
+网络压力模型使用合成负载。标准组覆盖 20% 至 95% 的可用带宽比例。第二组使用不同的带宽、缓存、采样频率与随机种子。窄带组覆盖 10.5% 至 19.5%。每组都检查目标码率降到可用带宽内的用时、恢复到九成目标的用时、稳定阶段的丢帧和利用率。恰好处在协商下限 10% 时没有额外空间吸收流量突发，单独报告恢复数量、丢帧超过 2% 的次数及最差值。结果 CSV 保存在 `build/live-upgrade/network-test`。模拟结果无法代替真实链路的画面和输入延迟验收。
 
 原生验证构建的 `JRC_WORKBENCH_VERIFY_ENTRY` 还会检查在没有远控会话时打开文件窗口和预选设备。真实双机步骤见[文件传输与复制说明](integration/moonlight-workbench/FILE-TRANSFER.md)。
 
@@ -25,7 +31,21 @@ Windows 托盘测试分为三个入口，仅验证构建包含这些入口。
 - `JRC_WORKBENCH_VERIFY_ROUTE` 检查单屏、双窗口和恢复单屏的串流选择。
 - `JRC_WORKBENCH_VERIFY_TEXTURE` 检查跨进程共享纹理、窗口换帧、颜色和不掉线回退。额外设置 `JRC_WORKBENCH_VERIFY_TEXTURE_FULL` 可测试全范围色彩。
 
-`LiveRateTest.cpp` 覆盖帧间隔、网络波动和手动码率切换。统计流畅度时区分网络接收、解码交付和窗口实际换帧，并记录长间隔次数。
+准备好主机补丁源码、Qt SDK 和 MSVC 后可运行以下验证。命令中的客户端应使用带 -Verification 的独立构建。
+
+    .\integration\moonlight-workbench\verification\test-live.ps1
+    .\integration\sunshine-managed\verification\test-clipboard.ps1 -WithQt
+    python integration/moonlight-workbench/verification/clipboard_fixture.py <验证版客户端路径> --openssl <OpenSSL路径>
+
+前两项检查实时画质切换、帧间隔、网络波动、粘贴时序和内存中的剪贴板事务。第三项用临时双向认证 HTTPS 连接传输混合样本。若无法创建独立窗口站，仅验证 Win32 文本控件，跳过系统剪贴板。
+
+在允许本机屏幕采集的测试环境中编译 LocalStreamFixture.java 后，运行下列命令。它会临时显示标记并以观看模式采集当前桌面，接收窗口运行在隔离桌面。按会话编号、主机回执和解码帧检查切换，不保存桌面画面。接收帧率不等同显示器实际刷新率。
+
+    python integration/moonlight-workbench/verification/loopback_media.py <验证版客户端路径> --ms 60000 --live-format
+    python integration/moonlight-workbench/verification/loopback_media.py <验证版客户端路径> --ms 120000 --clean
+    python integration/moonlight-workbench/verification/loopback_media.py <验证版客户端路径> --ms 105000 --packet-loss
+
+以上三项会采集本机桌面并只通过回环串流。请使用测试桌面。第一项切换画质并注入一次模拟丢帧报告。后两项保留真实反馈，分别测试无注入和接收端主动丢弃十段各 120 毫秒的视频数据。测试不会修改系统网络配置。
 
 账号互认另有隔离 HTTP 双向测试，覆盖时间偏差、错误密码和共享设备列表；账号面板通过了真实子进程轮询及画面稳定性检查。
 

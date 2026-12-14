@@ -28,12 +28,45 @@ public final class VirtualDisplaySessionTest {
             return;
         }
         testTopology();
+        var tablet=Win32DisplayTopology.Mode.superScreen("tablet");
+        check(tablet.width()==1920 && tablet.height()==1440 && tablet.hz()==60,"tablet mode");
+        check(Win32DisplayTopology.Mode.superScreen("wide").equals(Win32DisplayTopology.Mode.QHD_60),"wide mode");
+        try { Win32DisplayTopology.Mode.superScreen("custom"); throw new AssertionError("unexpected custom mode"); }
+        catch(IOException expected) { }
+        var timer=new WorkbenchReceiver.ScreenTimeout();
+        long minute=TimeUnit.MINUTES.toNanos(1);
+        timer.begin(0);
+        check(!timer.expired(false,10*minute-1) && timer.expired(false,10*minute),"unused lease timeout");
+        timer.begin(0);
+        check(!timer.expired(true,12*minute) && !timer.expired(false,13*minute),"active capture");
+        check(!timer.expired(true,14*minute) && !timer.expired(false,15*minute)
+                && timer.expired(false,16*minute),"reconnect grace period");
         if (NativeDisplays.supportsPlatform()) {
+            testTemporaryMode();
             testLease();
             testBinding();
             testForcedBindingExit();
         }
         System.out.println("PASS virtual display ownership, software-device lease and Windows capture event checks");
+    }
+
+    private static void testTemporaryMode() throws Exception {
+        var base=java.nio.file.Files.createTempDirectory("tablet-mode-test").toRealPath();
+        var dir=base.resolve("config");
+        var file=dir.resolve("vdd_settings.xml");
+        try (var settings=VirtualDisplayPackage.TabletSettings.create(dir)) {
+            check(java.nio.file.Files.readString(file).contains("<width>1920</width><height>1440</height>"),"tablet mode advertised");
+        }
+        check(!java.nio.file.Files.exists(dir),"temporary settings removed");
+        java.nio.file.Files.createDirectory(dir);
+        java.nio.file.Files.writeString(file,"existing");
+        try(var settings=VirtualDisplayPackage.TabletSettings.create(dir)) {
+            check(java.nio.file.Files.readString(file).equals("existing"),"existing settings retained");
+        }
+        check(java.nio.file.Files.readString(file).equals("existing"),"existing settings not removed");
+        java.nio.file.Files.delete(file);
+        java.nio.file.Files.delete(dir);
+        java.nio.file.Files.delete(base);
     }
 
     private static void testBinding() throws Exception {

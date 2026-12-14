@@ -82,6 +82,14 @@ Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $de
 $exe = Join-Path $destination 'giantsRemoteClient.exe'
 & (Join-Path $qt 'windeployqt.exe') --verbose 0 --release --no-compiler-runtime --no-ffmpeg --qmldir (Join-Path $source 'app/workbench') --qmldir (Join-Path $source 'app/gui') $exe
 if ($LASTEXITCODE -ne 0) { throw 'Qt runtime deployment failed.' }
+# windeployqt omits Qt's OpenSSL plugin on Windows even with the paired
+# client's libssl and libcrypto present. Ship the matching SDK plugin so
+# mutual TLS uses the same libraries as the existing desktop identity.
+foreach ($name in @('libssl-3-x64.dll','libcrypto-3-x64.dll')) {
+    if (!(Test-Path -LiteralPath (Join-Path $destination $name) -PathType Leaf)) { throw "Missing TLS dependency $name" }
+}
+$tls = [IO.Directory]::CreateDirectory((Join-Path $destination 'tls'))
+Copy-Item -LiteralPath (Join-Path $qt '../plugins/tls/qopensslbackend.dll') -Destination $tls.FullName -Force
 if (-not $Verification) {
     $binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
     if ($binaryText.Contains('JRC_WORKBENCH_VERIFY_')) {

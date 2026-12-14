@@ -6,8 +6,8 @@ set -euo pipefail
 unset MSYS2_ARG_CONV_EXCL MSYS2_ENV_CONV_EXCL   # see 04-build-sunshine.sh: native tools need normal path conversion
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 BUILD="$ROOT/tools/sunshine-build"
-STAGE="$ROOT/tools/sunshine-jrc-stage-viewport"
-test -f "$ROOT/integration/sunshine-managed/patches/0019-single-display-stream.patch"
+STAGE="$ROOT/tools/sunshine-jrc-stage-live-desktop"
+test -f "$ROOT/integration/sunshine-managed/patches/0021-clipboard.patch"
 test ! -L "$ROOT/tools" && test ! -L "$STAGE" || { echo "unexpected stage path"; exit 2; }
 test -f "$BUILD/sunshine.exe"
 test ! -e "$STAGE" || { echo "staging destination already exists; choose a fresh location before staging"; exit 2; }

@@ -9,7 +9,7 @@
 class WorkbenchChannel {
 public:
     struct Input { quint32 type=0; qint32 a=0,b=0,c=0,d=0; };
-    enum InputType { Key=1, Pointer=2, Button=3, Wheel=4, ReleaseInput=5 };
+    enum InputType { Key=1, Pointer=2, Button=3, Wheel=4, ReleaseInput=5, Paste=6 };
     enum Command { None = 0, Control = 1, Watch = 2, Restore = 4, Minimize = 8, Close = 16, PrivacyOn = 32, PrivacyOff = 64 };
     struct State {
         quint32 magic = 0x4a524331;
@@ -67,18 +67,21 @@ public:
         state->inputRead.store((read+1)%512,std::memory_order_release);
         return true;
     }
-    void telemetry(int rtt, int jitter, quint32 packets, quint32 lost) {
+    void telemetry(int rtt, int jitter, quint32 packets, quint32 lost, quint32 recovered=0) {
         if (!memory.isAttached()) return;
         data()->rtt.store(rtt);
         data()->jitter.store(jitter);
         data()->packets.store(packets);
         data()->lost.store(lost);
+        data()->recovered.store(recovered);
     }
-    void rateTelemetry(bool enabled, int loss, int ratio) {
+    void rateTelemetry(bool enabled, int loss, int ratio, bool congested=false, int sentAdaptiveRatio=0) {
         if (!memory.isAttached()) return;
         data()->adaptive.store(enabled);
         data()->lossPercent.store(loss);
         data()->ratePermille.store(ratio);
+        data()->congested.store(congested);
+        data()->sentAdaptiveRate.store(sentAdaptiveRatio);
     }
     void setRateLimit(int kbps) {
         if (memory.isAttached()) data()->rateLimit.store(kbps);
@@ -108,10 +111,13 @@ public:
     bool adaptive() { return memory.isAttached() && data()->adaptive.load(); }
     int lossPercent() { return memory.isAttached() ? data()->lossPercent.load() : -1; }
     int ratePermille() { return memory.isAttached() ? data()->ratePermille.load() : 1000; }
+    int sentAdaptiveRate() { return memory.isAttached() ? data()->sentAdaptiveRate.load() : 0; }
     int rtt() { return memory.isAttached() ? data()->rtt.load() : -1; }
     int jitter() { return memory.isAttached() ? data()->jitter.load() : -1; }
     quint32 packets() { return memory.isAttached() ? data()->packets.load() : 0; }
     quint32 lost() { return memory.isAttached() ? data()->lost.load() : 0; }
+    quint32 recovered() { return memory.isAttached() ? data()->recovered.load() : 0; }
+    bool congested() { return memory.isAttached() && data()->congested.load(); }
     void detach() { if (memory.isAttached()) memory.detach(); }
     State read() {
         State result;
@@ -171,7 +177,9 @@ private:
         std::atomic<quint64> activeScreen{0};
         std::atomic<bool> selectable{false};
         std::atomic<int> streamFps{0};
-        std::atomic<bool> textures{false};
+        std::atomic<bool> textures{false}, congested{false};
+        std::atomic<quint32> recovered{0};
+        std::atomic<int> sentAdaptiveRate{0};
     };
     static_assert(sizeof(Memory)<=16384,"Control state exceeds its owned mapping");
     Memory* data() { return static_cast<Memory*>(memory.data()); }

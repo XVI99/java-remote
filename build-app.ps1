@@ -10,7 +10,7 @@ if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'build\g
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $application = Join-Path $destination 'giantsRemote'
 if (Test-Path -LiteralPath $application) { throw '输出目录已存在，请指定新的 OutputDirectory。' }
-if (-not $SunshineDirectory) { $SunshineDirectory = Join-Path $PSScriptRoot 'tools\sunshine-jrc-stage-viewport' }
+if (-not $SunshineDirectory) { $SunshineDirectory = Join-Path $PSScriptRoot 'tools\sunshine-jrc-stage-live-desktop' }
 $sunshine = (Resolve-Path -LiteralPath $SunshineDirectory).Path
 if (-not (Test-Path -LiteralPath (Join-Path $sunshine 'jrc-managed-build.json'))) {
     throw '缺少受控 Sunshine 构建，请指定 SunshineDirectory。'

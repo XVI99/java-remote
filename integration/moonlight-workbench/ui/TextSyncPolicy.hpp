@@ -42,3 +42,31 @@ private:
     QString scope, revision;
     bool scoped = false;
 };
+
+// A local revision is a clipboard value, not evidence that the peer has it.
+// Only an explicit paste may retry a skipped revision or use a pre-session copy.
+class PasteGuard {
+public:
+    enum class Action { Forward, Wait };
+    void reset(quint32 baseline) {
+        observed = baseline;
+        remoteFirst = retry = requested = false;
+    }
+    void begin(quint32 baseline) { reset(baseline); retry = baseline != 0; }
+    void skipped(quint32 value) { reset(value); retry = true; }
+    bool changed(quint32 value) const { return value != observed; }
+    void remoteCopy(quint32 value) { reset(value); remoteFirst = true; }
+    bool preferRemote(quint32 value) const { return remoteFirst && !changed(value); }
+    bool pending(quint32 value) const { return requested && target == value; }
+    Action request(quint32 value) {
+        if (!changed(value) && !retry) return Action::Forward;
+        requested = true;
+        target = value;
+        return Action::Wait;
+    }
+    void cancel(quint32 value) { if (pending(value)) requested = false; }
+    bool upload(quint32 value) const { return changed(value) || pending(value); }
+private:
+    quint32 observed = 0, target = 0;
+    bool retry = false, remoteFirst = false, requested = false;
+};

@@ -1,0 +1,587 @@
+diff --git a/src/jrc_adaptive_rate.hpp b/src/jrc_adaptive_rate.hpp
+--- a/src/jrc_adaptive_rate.hpp
++++ b/src/jrc_adaptive_rate.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "jrc_live_format.hpp"
+ #include <atomic>
+ #include <algorithm>
+ #include <chrono>
+@@ -7,16 +8,57 @@
+ namespace stream { struct session_t; }
+ 
+ namespace jrc {
+-  // A target is scoped to one authenticated control stream and may only reduce its original budget.
++  // Pace the total number of datagrams (including padding and repair
++  // shards), not just the unencoded frame. Bound added time per frame even
++  // for large IDRs. The platform's original upper rate always wins.
++  inline std::size_t wire_shards(std::size_t data, unsigned fec, unsigned minimum) {
++    return data + (fec ? std::max<std::size_t>(minimum, (data * fec + 99) / 100) : 0);
++  }
++
++  inline std::size_t packets_per_ms(std::size_t original, std::size_t packet_bytes,
++                                   std::size_t packets, int kbps, int fps,
++                                   unsigned ratio, unsigned fec) {
++    if (!original || packet_bytes < 256 || !packets || kbps < 1 || fps < 1 || fps > 240 || fec > 100)
++      return std::max<std::size_t>(1, original);
++    // No catch-up queue: allow at most ~18% of a frame on a clean
++    // path, ~35% after a reduction, and never over seven groups.
++    const bool congested = ratio < 900;
++    const auto span = congested ? 350u : 180u;
++    const auto groups = std::min(congested ? 7u : 4u, (span + fps - 1) / fps);
++    const auto by_frame = (packets + groups - 1) / groups;
++    const auto bits = std::uint64_t(kbps) * (100 + fec) * (congested ? 2 : 4);
++    const auto cost = packet_bytes * 800;
++    const auto by_budget = std::size_t((bits + cost - 1) / cost);
++    return std::min(original, std::max(by_frame, by_budget));
++  }
++
++  // Rate packets can only reduce the approved budget. A new budget is
++  // permitted solely with an authenticated, successful format change.
+   struct adaptive_rate {
++    live_format format;
+     std::atomic<int> requested {0};
+     std::atomic<int> applied {0};
++    std::atomic<unsigned> ratio {1000};
++    int audio_kbps {};        // immutable after session allocation
++    int revised_ceiling {};   // owned by the encoder thread
++
++    // Same overhead allowances as the initial RTSP configuration.
++    int video_ceiling(int kbps, int fec, int host_maximum) const {
++      if (fec > 0 && fec <= 80) kbps = kbps * (100-fec) / 100;
++      kbps -= std::min(audio_kbps, kbps/5);
++      kbps -= std::min(500, kbps/10);
++      return host_maximum > 0 ? std::min(host_maximum,kbps) : kbps;
++    }
++
++    static int scaled(int ceiling, unsigned permille) {
++      return std::clamp(int(int64_t(ceiling) * permille / 1000), std::min(ceiling, 1000), ceiling);
++    }
+     std::chrono::steady_clock::time_point next_control {}; // control thread only
+ 
+     bool request(unsigned permille, int ceiling, std::chrono::steady_clock::time_point now) {
+-      if (ceiling < 1 || ceiling > 1000000 || permille < 200 || permille > 1000 || now < next_control) return false;
+-      const int rate = std::clamp(int(int64_t(ceiling) * permille / 1000), std::min(ceiling, 1000), ceiling);
+-      requested.store(rate, std::memory_order_relaxed);
++      if (ceiling < 1 || ceiling > 1000000 || permille < 100 || permille > 1000 || now < next_control) return false;
++      ratio.store(permille, std::memory_order_relaxed);
++      requested.store(scaled(ceiling,permille), std::memory_order_release);
+       next_control = now + std::chrono::seconds(3);
+       return true;
+     }
+diff --git a/src/jrc_display_target.hpp b/src/jrc_display_target.hpp
+--- a/src/jrc_display_target.hpp
++++ b/src/jrc_display_target.hpp
+@@ -25,7 +25,8 @@
+ 
+ #ifdef _WIN32
+   inline bool uses_paced_physical_display(bool managed, std::string_view output, int framerate, int dynamic_range) {
+-    return framerate == 60 && dynamic_range == 0 && has_display_target(managed, output);
++    return (framerate == 30 || framerate == 60 || framerate == 90 || framerate == 120 || framerate == 144) &&
++           dynamic_range == 0 && has_display_target(managed, output);
+   }
+ 
+   bool canvas_view_live(std::string_view view);
+diff --git a/src/jrc_live_format.hpp b/src/jrc_live_format.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/jrc_live_format.hpp
+@@ -0,0 +1,88 @@
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++#include <optional>
++
++namespace jrc {
++  // One owner and one outstanding encoder replacement per RTSP session.
++  // The monotonically increasing serial rejects delayed or duplicate HTTP requests.
++  struct video_size {
++    int width {}, height {}, fps {};
++    bool operator==(const video_size &) const = default;
++    bool valid() const {
++      return width >= 128 && width <= 8192 && !(width % 2) &&
++             height >= 128 && height <= 8192 && !(height % 2) && width * height <= 16777216 &&
++             (fps == 30 || fps == 60 || fps == 90 || fps == 120 || fps == 144);
++    }
++  };
++
++  struct format_change {
++    std::uint64_t epoch {}, serial {};
++    video_size size;
++    int auto_kbps {};
++  };
++
++  struct format_report {
++    std::uint64_t epoch {}, serial {};
++    video_size actual;
++    bool pending {}, rejected {};
++    int budget_kbps {};
++  };
++
++  class live_format {
++    using clock = std::chrono::steady_clock;
++    inline static std::atomic<std::uint64_t> sequence {
++      static_cast<std::uint64_t>(clock::now().time_since_epoch().count())};
++    std::mutex guard;
++    format_report state {++sequence};
++    format_change requested;
++    std::atomic<bool> queued {false};
++    std::atomic<int> output_fps {0};
++    clock::time_point earliest {};
++
++  public:
++    // Called only by the encoder. Never use the owner's requested values as feedback.
++    void started(video_size actual) {
++      std::lock_guard lock {guard};
++      state.actual = actual;
++      output_fps.store(actual.fps, std::memory_order_relaxed);
++    }
++
++    format_report observe(const format_change *change = nullptr) {
++      std::lock_guard lock {guard};
++      if (!change) return state;
++      const auto now = clock::now();
++      if (state.epoch != change->epoch || state.serial != change->serial ||
++          state.pending || !state.actual.width || !change->size.valid() || now < earliest ||
++          (change->auto_kbps && (change->auto_kbps < 2000 || change->auto_kbps > 100000))) return {};
++      earliest = now + std::chrono::milliseconds(300);
++      ++state.serial;
++      state.rejected = false;
++      state.pending = !(state.actual == change->size);
++      requested = *change;
++      queued.store(state.pending, std::memory_order_release);
++      return state;
++    }
++
++    int fps() const { return output_fps.load(std::memory_order_relaxed); }
++    bool waiting() const { return queued.load(std::memory_order_acquire); }
++
++    std::optional<format_change> take() {
++      if (!queued.exchange(false, std::memory_order_acq_rel)) return {};
++      std::lock_guard lock {guard};
++      return requested;
++    }
++
++    void finish(video_size actual) {
++      std::lock_guard lock {guard};
++      state.actual = actual;
++      output_fps.store(actual.fps, std::memory_order_relaxed);
++      state.pending = false;
++      state.rejected = !(actual == requested.size);
++      if (!state.rejected && requested.auto_kbps) state.budget_kbps = requested.auto_kbps;
++    }
++  };
++}
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -1854,6 +1854,38 @@
+     };
+     if (config::sunshine.jrc_managed_mode) {
+       // These routes exist ONLY on the certificate-verified paired HTTPS server.
++      https_server.resource["^/jrc/format$"]["POST"] = [&https_server](resp_https_t response, req_https_t request) {
++        const auto owner = https_server.identity(request);
++        if (owner.cert.empty() || request->content.size() > 512) {
++          response->write(SimpleWeb::StatusCode::client_error_forbidden);
++          return;
++        }
++        const auto body = nlohmann::json::parse(request->content.string(), nullptr, false);
++        jrc::format_change change;
++        const auto read_number = [&](const char *key, std::uint64_t &out) {
++          return body.contains(key) && body[key].is_string() &&
++                 jrc::desktop_services::number(body[key].get_ref<const std::string &>(), out);
++        };
++        const auto dimension = [&](const char *key) {
++          return body.contains(key) && body[key].is_number_unsigned() && body[key] <= 8192 ?
++            body[key].get<int>() : 0;
++        };
++        change.size = {dimension("width"), dimension("height"), dimension("fps")};
++        if (body.contains("autoKbps") && body["autoKbps"].is_number_unsigned() && body["autoKbps"] <= 100000)
++          change.auto_kbps = body["autoKbps"].get<int>();
++        if (!body.is_object() || (body.contains("autoKbps") && change.auto_kbps < 2000) ||
++            !change.size.valid() || !read_number("epoch", change.epoch) ||
++            !read_number("serial", change.serial)) {
++          response->write(SimpleWeb::StatusCode::client_error_bad_request);
++          return;
++        }
++        const auto result = rtsp_stream::session_format(owner.cert, &change);
++        SimpleWeb::CaseInsensitiveMultimap headers;
++        headers.emplace("Content-Type","application/json");
++        headers.emplace("Cache-Control","no-store");
++        response->write(nlohmann::json({{"ok",result.epoch != 0},
++          {"serial",std::to_string(result.serial)}}).dump(),headers);
++      };
+       https_server.resource["^/jrc/desktop$"]["GET"] = [&https_server](resp_https_t response, req_https_t request) {
+         const auto owner = https_server.identity(request);
+         if (owner.cert.empty()) {
+@@ -1870,10 +1902,17 @@
+         const auto intent=jrc::privacy_intents::observe(scope);
+         nlohmann::json data = {{"protocol",1},{"displays",jrc::desktop_services::displays()},{"clipboardText",access != 0},
+                               {"sessionAccess",true},{"textScope",std::to_string(access)},
++                              {"sessionIdle",rtsp_stream::session_count() == 0},
+                               {"adaptiveRate",true},{"encoderKbps",rtsp_stream::encoder_rate()},
+                               {"privacy",{{"authorized",bool(intent.grant)},{"phase",jrc::privacy_report::observe(scope)}}}};
+ #ifdef _WIN32
+         if (access) data["clipboardRevision"] = std::to_string(GetClipboardSequenceNumber());
++        const auto format = rtsp_stream::session_format(owner.cert);
++        if (format.epoch && format.actual.width) {
++          data["liveFormat"] = {{"epoch",std::to_string(format.epoch)},{"serial",std::to_string(format.serial)},
++            {"width",format.actual.width},{"height",format.actual.height},{"fps",format.actual.fps},
++            {"pending",format.pending},{"rejected",format.rejected},{"budgetKbps",format.budget_kbps}};
++        }
+ #endif
+         response->write(data.dump(),headers);
+       };
+diff --git a/src/platform/common.h b/src/platform/common.h
+--- a/src/platform/common.h
++++ b/src/platform/common.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ // standard includes
++#include <atomic>
+ #include <bitset>
+ #include <filesystem>
+ #include <functional>
+@@ -766,6 +767,8 @@
+     using pull_free_image_cb_t = std::function<bool(std::shared_ptr<img_t> &img_out)>;
+ 
+     display_t() noexcept = default;
++    // Encoder -> capture thread. Never mutate the capture clock from the encoder thread.
++    std::atomic<int> requested_capture_fps {0};
+ 
+     /**
+      * @brief Capture a frame.
+diff --git a/src/platform/windows/display_base.cpp b/src/platform/windows/display_base.cpp
+--- a/src/platform/windows/display_base.cpp
++++ b/src/platform/windows/display_base.cpp
+@@ -618,6 +618,15 @@
+ 
+       platf::capture_e status = capture_e::ok;
+       std::shared_ptr<img_t> img_out;
++
++      const int live_fps = requested_capture_fps.exchange(0, std::memory_order_acq_rel);
++      if (live_fps > 0) {
++        client_frame_rate = live_fps;
++        client_frame_rate_strict = {static_cast<UINT>(live_fps), 1};
++        client_frame_rate_adjusted = adjust_client_frame_rate();
++        frame_pacing_group_start.reset();
++        frame_pacing_group_frames = 0;
++      }
+ 
+       // Try to continue frame pacing group, snapshot() is called with zero timeout after waiting for client frame interval
+       if (frame_pacing_group_start) {
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -626,6 +626,16 @@
+       return stream::session::desktop_scope(**_session_slots->begin(), cert);
+     }
+ 
++    jrc::format_report session_format(const std::string &cert, const jrc::format_change *change) {
++      auto lg = _session_slots.lock();
++      if (cert.empty() || _session_slots->size() != 1) return {};
++      auto &session = **_session_slots->begin();
++      // View-only clients may change their own video quality, never clipboard or input access.
++      if (stream::session::state(session) != stream::session::state_e::RUNNING ||
++          stream::session::client_cert(session) != cert) return {};
++      return jrc::session_rate(session).format.observe(change);
++    }
++
+     int encoder_rate() {
+       auto lg = _session_slots.lock();
+       if (_session_slots->size() != 1) return 0;
+@@ -765,6 +775,10 @@
+   }
+ 
+   int encoder_rate() { return server.encoder_rate(); }
++
++  jrc::format_report session_format(const std::string &cert, const jrc::format_change *change) {
++    return server.session_format(cert, change);
++  }
+ 
+   void terminate_sessions() {
+     server.clear(true);
+@@ -945,7 +959,9 @@
+     }
+ #endif
+     if (config::sunshine.jrc_managed_mode) features |= stream::JRC_DISPLAY_RECONNECT_FEATURE;
+-    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u | jrc::session_access::feature;
++    // Preserve the 20% floor on legacy paths. New clients can request a
++    // smaller ratio only after negotiating the extended adaptive range.
++    if (config::sunshine.jrc_managed_mode) features |= 0x08000000u | 0x02000000u | jrc::session_access::feature;
+     ss << "a=x-ss-general.featureFlags:" << features << std::endl;
+ 
+     // Always request new control stream encryption if the client supports it
+diff --git a/src/rtsp.h b/src/rtsp.h
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -13,6 +13,7 @@
+ 
+ // local includes
+ #include "crypto.h"
++#include "jrc_live_format.hpp"
+ #include "thread_safe.h"
+ 
+ namespace rtsp_stream {
+@@ -133,6 +134,7 @@
+   uint32_t single_live_video_id();
+   uint64_t desktop_scope(const std::string &cert);
+   int encoder_rate();
++  jrc::format_report session_format(const std::string &cert, const jrc::format_change *change = nullptr);
+ 
+   /**
+    * @brief Terminates all running streaming sessions.
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -1397,7 +1397,7 @@
+             const auto coordinate = [&](size_t offset) {
+               return (static_cast<uint8_t>(next_payload[offset]) << 8) | static_cast<uint8_t>(next_payload[offset + 1]);
+             };
+-            const auto &format = session->config.monitor;
++            const auto format = session->adaptive.format.observe().actual;
+             auto target = jrc::canvas_pick_target(coordinate(0), coordinate(2), format.width, format.height);
+             if (epoch == jrc::physical_capture_lease::live_epoch() &&
+                 jrc::canvas_pick_intents::request({viewer, epoch}, std::move(target))) {
+@@ -1841,6 +1841,20 @@
+         // unusually small packet size.
+         // Generic Segmentation Offload on Linux can't do more than 64.
+         send_batch_size = std::min<size_t>(64, send_batch_size);
++
++        if (config::sunshine.jrc_managed_mode) {
++          const auto &control = session->adaptive;
++          size_t packets = 0;
++          for (auto block = fec_blocks_begin; block != fec_blocks_end; ++block) {
++            packets += jrc::wire_shards((block->size() + blocksize - 1) / blocksize,
++                                       fecPercentage, session->config.minRequiredFecPackets);
++          }
++          ratecontrol_packets_in_1ms = jrc::packets_per_ms(ratecontrol_packets_in_1ms, blocksize, packets,
++            control.applied.load(std::memory_order_relaxed), control.format.fps(),
++            control.ratio.load(std::memory_order_relaxed), fecPercentage);
++          // A single oversized send_batch would defeat the per-ms limit.
++          send_batch_size = std::min(send_batch_size, ratecontrol_packets_in_1ms);
++        }
+ 
+         // Don't ignore the last ratecontrol group of the previous frame
+         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
+@@ -2534,6 +2548,7 @@
+       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
+ 
+       session->config = config;
++      session->adaptive.audio_kbps = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
+ 
+       session->control.connect_data = launch_session.control_connect_data;
+       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -2719,35 +2719,80 @@
+    */
+   std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &, const encoder_t &, const config_t &);
+ 
+-  // Prepare a replacement on the encode thread with a real frame. If the GPU refuses a
+-  // second encoder, keep the old one and its rate; don't tear down a working session.
+-  bool retune(stream::session_t *channel, platf::display_t &display, const encoder_t &encoder,
+-              config_t &config, platf::img_t &image, std::unique_ptr<encode_session_t> &session) {
+-    if (!channel) return false;
+-    const int requested = jrc::session_rate(*channel).requested.exchange(0, std::memory_order_relaxed);
+-    if (!requested || requested == config.bitrate) return false;
++  input::touch_port_t make_port(platf::display_t *display, const config_t &config);
++
++  jrc::video_size current_size(const config_t &config) {
++    return {config.width, config.height, config.framerate};
++  }
++
++  // Only advertise a new raster once a candidate actually produced its first
++  // keyframe. The old encoder, capture lease, frame numbers, audio, input, RTP
++  // keys and RTSP connection all survive a rejected replacement.
++  packet_t retune(stream::session_t *channel, platf::display_t &display, const encoder_t &encoder,
++                  config_t &config, platf::img_t &image, std::unique_ptr<encode_session_t> &session,
++                  int frame_nr, std::optional<std::chrono::steady_clock::time_point> timestamp) {
++    if (!channel) return {};
++    auto &target = jrc::session_rate(*channel);
++    const auto format = target.format.take();
++    const int original = target.requested.exchange(0, std::memory_order_acquire);
++    if (!format && !original) return {};
++    // Preserve the live congestion factor on quality changes. A fixed-rate
++    // client sends no replacement budget, so its chosen rate stays intact.
++    const int ceiling = format && format->auto_kbps ?
++      target.video_ceiling(format->auto_kbps, config::stream.fec_percentage, config::video.max_bitrate) :
++      target.revised_ceiling;
++    const int requested = ceiling ? jrc::adaptive_rate::scaled(ceiling,target.ratio.load(std::memory_order_relaxed)) : original;
++    if (!format && requested == config.bitrate) return {};
++    auto finish = util::fail_guard([&]() {
++      if (format) target.format.finish(current_size(config));
++    });
+     auto next = config;
+-    next.bitrate = requested;
++    if (requested) next.bitrate = requested;
++    if (format) {
++      const int w = format->size.width, h = format->size.height;
++      // Allow the three standard 16:9 modes and scaled copies of the selected
++      // tile/atlas. Never change codec in place or send a >4K H.264 surface.
++      const bool standard = (w == 1280 && h == 720) || (w == 1920 && h == 1080) ||
++                            (w == 2560 && h == 1440);
++      const bool fits = w <= display.width && h <= display.height &&
++        std::abs(int64_t(w) * display.height - int64_t(h) * display.width) <=
++          2LL * std::max(display.width, display.height);
++      if ((!standard && !fits) || (!config.videoFormat && std::max(w,h) > 4096)) return {};
++      next.width = w;
++      next.height = h;
++      next.framerate = format->size.fps;
++      next.framerateX100 = format->size.fps * 100;
++    }
++
+     auto device = make_encode_device(display, encoder, next);
+-    if (!device) return false;
++    if (!device) return {};
+     auto candidate = make_encode_session(&display, encoder, next, image.width, image.height, std::move(device));
+-    if (!candidate || candidate->convert(image)) return false;
++    if (!candidate || candidate->convert(image)) return {};
+     candidate->request_idr_frame();
+-    config.bitrate = requested;
++    auto trial = std::make_shared<safe::mail_raw_t>()->queue<packet_t>("live-format");
++    if (encode(frame_nr, *candidate, trial, channel, timestamp) || !trial->peek()) return {};
++    auto first = trial->pop();
++    if (!first || !first->is_idr() || first->frame_index() != frame_nr || trial->peek()) return {};
++    if (config.framerate != next.framerate) {
++      display.requested_capture_fps.store(next.framerate, std::memory_order_release);
++    }
++    config = next;
++    target.revised_ceiling = ceiling;
+     session.swap(candidate);
+-    BOOST_LOG(info) << "JavaRemote live encoder target (Kbps): " << requested;
++    BOOST_LOG(info) << "Live encoder " << config.width << 'x' << config.height << " @ "
++                    << config.framerate << " fps, " << config.bitrate << " Kbps";
+     if (encoder.flags & ASYNC_TEARDOWN) {
+       std::jthread teardown {[retired = std::move(candidate)]() mutable { retired.reset(); }};
+       teardown.detach();
+     }
+-    return true;
++    return first;
+   }
+ 
+   void encode_run(
+     int &frame_nr,  // Store progress of the frame number
+     safe::mail_t mail,
+     img_event_t images,
+-    config_t config,
++    config_t &config,
+     std::shared_ptr<platf::display_t> disp,
+     std::unique_ptr<platf::encode_device_t> encode_device,
+     safe::signal_t &reinit_event,
+@@ -2829,6 +2874,9 @@
+       }
+     }
+ 
++    if (channel_data) jrc::session_rate(*channel_data).format.started(current_size(config));
++    auto ports = mail->event<input::touch_port_t>(mail::touch_port);
++    std::shared_ptr<platf::img_t> last_image;
+     while (true) {
+       bool requested_idr_frame = false;
+ 
+@@ -2880,12 +2928,31 @@
+         // The unpaced path keeps its configured minimum FPS for static content.
+         img = images->pop(max_frametime);
+       }
++      // Keep a single sample from this capture generation so switching also
++      // works when Desktop Duplication returns timeouts on an idle desktop.
+       if (img) {
++        last_image = img;
+         frame_timestamp = img->frame_timestamp;
+-        if (!retune(channel_data, *disp, encoder, config, *img, session) && session->convert(*img)) {
+-          BOOST_LOG(error) << "Could not convert image"sv;
+-          return;
+-        }
++      }
++      packet_t replacement;
++      if (last_image && channel_data && (img || jrc::session_rate(*channel_data).format.waiting() ||
++            jrc::session_rate(*channel_data).requested.load(std::memory_order_relaxed))) {
++        const auto prior = current_size(config);
++        replacement = retune(channel_data, *disp, encoder, config, *last_image, session, frame_nr, frame_timestamp);
++        if (replacement && !(prior == current_size(config))) {
++          ports->raise(make_port(disp.get(), config));
++          if (prior.fps != config.framerate) {
++            minimum_fps_target = config::video.minimum_fps_target > 0.0 ?
++              config::video.minimum_fps_target : config.framerate / 2.0;
++            max_frametime = std::chrono::duration<double, std::milli> {1000.0 / minimum_fps_target};
++            frame_period = std::chrono::nanoseconds(1s) / config.framerate;
++            next_frame = cadence_clock::now() + frame_period;
++          }
++        }
++      }
++      if (img && !replacement && session->convert(*img)) {
++        BOOST_LOG(error) << "Could not convert image"sv;
++        return;
+       }
+ 
+       // Break out of the encoding loop if any of the following are true:
+@@ -2907,7 +2974,10 @@
+         break;
+       }
+ 
+-      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
++      if (replacement) {
++        ++frame_nr;
++        packets->raise(std::move(replacement));
++      } else if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
+         BOOST_LOG(error) << "Could not encode video packet"sv;
+         return;
+       }
+@@ -3073,6 +3143,7 @@
+       return std::nullopt;
+     }
+ 
++    if (ctx.channel_data) jrc::session_rate(*ctx.channel_data).format.started(current_size(ctx.config));
+     encode_session.session = std::move(session);
+ 
+     return encode_session;
+@@ -3144,6 +3215,7 @@
+     }
+ 
+     auto ec = platf::capture_e::ok;
++    bool received_image = false;
+     while (encode_session_ctx_queue.running()) {
+       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&captured_image, bool frame_captured) {
+         while (encode_session_ctx_queue.peek()) {
+@@ -3186,20 +3258,26 @@
+             ctx->idr_events->pop();
+           }
+ 
+-          if (frame_captured && !retune(ctx->channel_data, *disp, encoder, ctx->config, *captured_image, pos->session) &&
+-              pos->session->convert(*captured_image)) {
++          std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
++          if (frame_captured && captured_image) {
++            received_image = true;
++            frame_timestamp = captured_image->frame_timestamp;
++          }
++          auto *sample = frame_captured ? captured_image.get() : img.get();
++          const auto prior = current_size(ctx->config);
++          auto replacement = received_image && sample ?
++            retune(ctx->channel_data, *disp, encoder, ctx->config, *sample, pos->session,
++                   ctx->frame_nr, frame_timestamp) : packet_t {};
++          if (frame_captured && !replacement && (!sample || pos->session->convert(*sample))) {
+             BOOST_LOG(error) << "Could not convert image"sv;
+             ctx->shutdown_event->raise(true);
+-
+             continue;
+           }
+-
+-          std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+-          if (captured_image) {
+-            frame_timestamp = captured_image->frame_timestamp;
+-          }
+-
+-          if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {
++          if (replacement) {
++            if (!(prior == current_size(ctx->config))) ctx->touch_port_events->raise(make_port(disp.get(), ctx->config));
++            ++ctx->frame_nr;
++            ctx->packets->raise(std::move(replacement));
++          } else if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {
+             BOOST_LOG(error) << "Could not encode video packet"sv;
+             ctx->shutdown_event->raise(true);
+ 

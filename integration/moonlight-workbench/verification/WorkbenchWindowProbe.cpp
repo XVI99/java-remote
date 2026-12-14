@@ -3,6 +3,7 @@
 #include "StreamPolicy.hpp"
 #include "RemoteWorkspace.hpp"
 #include "RemoteVideoItem.hpp"
+#include <tuple>
 #include "WorkbenchInputState.hpp"
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -15,6 +16,7 @@
 #include <QTest>
 #include <QThread>
 #include <QSignalSpy>
+#include <QShortcut>
 #include <algorithm>
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
@@ -336,13 +338,15 @@ bool checkViewerOverlays(QQuickWindow* window,RemoteSession* session,const QStri
     QSignalSpy resized(video,&RemoteVideoItem::contentRectChanged);
     QSignalSpy hidden(center,SIGNAL(visibleChanged()));
     const auto height = center->property("height");
-    window->grabWindow().save(directory+QStringLiteral("/quality-manual.png"));
-    for (bool enabled : {true,false,true,false}) {
+    if (!session->metrics().value("adaptive").toBool() || !automatic->property("checked").toBool()) {
+        qCritical("A fresh session did not use adaptive streaming"); return false;
+    }
+    for (bool enabled : {false,true,false,true,false}) {
         if (!clickLocal(automatic) || !waitFor([&]{
             return session->metrics().value("adaptive").toBool()==enabled;
         })) { qCritical()<<"Live automatic rate transition failed"<<enabled; return false; }
         QTest::qWait(210);
-        if (enabled) window->grabWindow().save(directory+QStringLiteral("/quality-auto.png"));
+        window->grabWindow().save(directory+(enabled ? QStringLiteral("/quality-auto.png") : QStringLiteral("/quality-manual.png")));
         if (!centerOpen() || center->property("height")!=height || !restarted.isEmpty() ||
             !resized.isEmpty() || !hidden.isEmpty() || !window->isActive()) {
             qCritical()<<"Live toggle disturbed popup or session"<<height<<center->property("height");return false;
@@ -359,7 +363,7 @@ bool checkViewerOverlays(QQuickWindow* window,RemoteSession* session,const QStri
         qCritical()<<"Live slider keyboard input failed";return false;
     }
     if (session->setLiveBitrate(40000,false) || session->setLiveBitrate(2000,false))return false;
-    qInfo("Viewer QA: live automatic rate x4, preset, manual keyboard, bounds, stable popup and uninterrupted session PASS");
+    qInfo("Viewer QA: adaptive default, live automatic rate x5, preset, manual keyboard, bounds, stable popup and uninterrupted session PASS");
     center->setProperty("section",1);
     QTest::qWait(180);
     QSignalSpy requests(session,&RemoteSession::verificationPrivacyRequest);
@@ -386,22 +390,67 @@ bool checkViewerOverlays(QQuickWindow* window,RemoteSession* session,const QStri
         window->grabWindow().save(directory+QStringLiteral("/network-error.png"));
         qCritical()<<"Network toggle failed"<<bounds(network)<<network->isVisible()<<network->property("checked")<<stats->isVisible()<<slider->isVisible();return false;
     }
+    auto* prefs=window->property("appearanceSettings").value<QObject*>();
+    if(!prefs)return false;
+    const auto oldSolid=prefs->property("solidSurfaces");
+    const auto oldContrast=prefs->property("highContrast");
+    prefs->setProperty("solidSurfaces",true);
+    prefs->setProperty("highContrast",true);
+    QTest::qWait(120);
+    if(!slider->isEnabled())return false;
     const auto track=bounds(slider);
+    const auto checkPixels=[&](int percent){
+        QTest::qWait(90);
+        const auto panel=bounds(stats);
+        const auto frame=window->grabWindow();
+        if(frame.isNull()||panel.isEmpty()||!stats->isVisible())return false;
+        const auto sample=[&](int dx){
+            return frame.pixelColor(qRound((panel.left()+dx)*frame.width()/window->width()),
+                                    qRound(panel.center().y()*frame.height()/window->height()));
+        };
+        const auto videoColor=sample(-6),bg=sample(6);
+        const int diff=qAbs(bg.blue()-videoColor.blue());
+        frame.save(directory+QStringLiteral("/network-%1.png").arg(percent));
+        qInfo()<<"Network pixels at"<<percent<<bg<<videoColor;
+        if(prefs->property("networkTransparency").toInt()!=percent)return false;
+        if(percent==100)return diff<=3;
+        if(percent==0)return diff>40 && qAbs(bg.blue()-35)<5;
+        return qAbs(bg.blue()-(videoColor.blue()+35)/2)<=5;
+    };
     for(int direction:{1,-1}){
         const auto end=direction==1?track.right()-2:track.left()+2;
         QTest::mouseClick(slider->window(),Qt::LeftButton,Qt::NoModifier,QPoint(int(end),int(track.center().y())));
         const auto alpha=stats->property("color").value<QColor>().alpha();
-        if(alpha!=(direction==1?0:255)||video->contentRect()!=originalPicture){
+        if(alpha!=(direction==1?0:255)||video->contentRect()!=originalPicture || !checkPixels(direction==1?100:0)){
             window->grabWindow().save(directory+QStringLiteral("/slider-error.png"));
             qCritical()<<"Opacity endpoint failed"<<track<<direction<<alpha<<slider->property("value")<<video->contentRect()<<originalPicture;return false;
         }
     }
-    if(!clickLocal(slider)||qAbs(stats->property("color").value<QColor>().alpha()-128)>3){
+    if(!clickLocal(slider)||qAbs(stats->property("color").value<QColor>().alpha()-128)>3 || !checkPixels(50)){
         qCritical()<<"Opacity midpoint failed"<<track<<slider->property("value")<<stats->property("color");return false;
     }
     QTest::qWait(150);
     slider->window()->grabWindow().save(directory+QStringLiteral("/transparency.png"));
+    QTest::mousePress(window,Qt::LeftButton,Qt::NoModifier,track.center().toPoint());
+    const auto right=QPoint(qRound(track.right()-2),qRound(track.center().y()));
+    for(int i=1;i<=6;++i)QTest::mouseMove(window,track.center().toPoint()+(right-track.center().toPoint())*i/6,20);
+    if(!slider->property("pressed").toBool()||!checkPixels(100))return false;
+    QTest::mouseRelease(window,Qt::LeftButton,Qt::NoModifier,right);
+    QTest::keyClick(window,Qt::Key_Left);
+    if(prefs->property("networkTransparency").toInt()!=99)return false;
+    prefs->setProperty("solidSurfaces",oldSolid);
+    prefs->setProperty("highContrast",oldContrast);
+    QTest::qWait(100);
+    qInfo("PASS live HUD drag, keyboard and actual pixels in high-contrast solid theme");
     if(!clickLocal(network)||stats->isVisible())return false;
+    auto* sync=window->findChild<QQuickItem*>("remoteClipboardSync");
+    if (!sync || !sync->isEnabled()) return false;
+    const bool wasEnabled=services->clipboardEnabled();
+    for (bool enabled : {!wasEnabled,wasEnabled}) {
+        if(!clickLocal(sync) || services->clipboardEnabled()!=enabled || sync->property("checked").toBool()!=enabled)
+            return false;
+    }
+    qInfo("Viewer QA: clipboard sync control toggled twice PASS");
     center->setProperty("section",0);
     qInfo("Viewer QA: transparency control 0, 50, 100 percent and stable video geometry PASS");
     if(!QMetaObject::invokeMethod(toggle,"clicked")||!waitFor([&]{
@@ -710,7 +759,105 @@ bool checkWorkbenchWindows(QQuickWindow* main,QObject* item,const QString& direc
     auto* video=secondWindow->findChild<QQuickItem*>(QStringLiteral("remoteVideoInput"));if(!video)return false;
     const auto center=video->mapToScene(QPointF(video->width()/2,video->height()/2)).toPoint();
     QTest::mouseClick(secondWindow,Qt::LeftButton,Qt::NoModifier,center);
-    QTest::keyPress(secondWindow,Qt::Key_Control);QTest::keyClick(secondWindow,Qt::Key_C,Qt::ControlModifier);
+    auto* area=video->findChild<QQuickItem*>("remoteCursorArea");
+    auto* inputVideo=qobject_cast<RemoteVideoItem*>(video);
+    if(!area || !inputVideo || !waitFor([&]{return area->isVisible() && inputVideo->routeSystemKeys();})) {
+        qCritical()<<"Foreground input unavailable"<<video->hasActiveFocus()<<video->property("routeSystemKeys"); return false;
+    }
+    if (QRectF(area->position(),area->size()) != inputVideo->contentRect()) return false;
+    QTest::mouseMove(secondWindow,center+QPoint(6,4));
+    QTest::qWait(50);
+    if (secondWindow->cursor().shape()!=Qt::BlankCursor) {
+        qCritical()<<"Remote cursor visible over video"<<secondWindow->cursor().shape();return false;
+    }
+    QTest::mouseMove(secondWindow,QPoint(8,12));
+    QTest::qWait(50);
+    if (secondWindow->cursor().shape()==Qt::BlankCursor) {
+        qCritical()<<"Local cursor missing over toolbar";return false;
+    }
+    // Pointer routing across the two real windows must not steal native focus.
+    auto* firstVideo=firstWindow->findChild<RemoteVideoItem*>("remoteVideoInput");
+    if (!firstVideo) return false;
+    const auto firstCenter=firstVideo->mapToScene(firstVideo->contentRect().center()).toPoint();
+    const auto beforeMove=sent.size();
+    QTest::mouseMove(firstWindow,firstCenter);
+    QTest::mouseMove(firstWindow,firstCenter+QPoint(4,4));
+    auto movedTo=[&](int begin,bool right){
+        return std::any_of(sent.cbegin()+begin,sent.cend(),[=](auto e){
+            return e.type==WorkbenchChannel::Pointer && e.c==5120 && (e.a>=2560)==right;
+        });
+    };
+    if(!waitFor([&]{return movedTo(beforeMove,false);})) {
+        qCritical()<<"No pointer delivery to first screen";return false;
+    }
+    const auto beforeReturn=sent.size();
+    QTest::mouseMove(secondWindow,center);
+    QTest::mouseMove(secondWindow,center+QPoint(4,4));
+    if(!waitFor([&]{return movedTo(beforeReturn,true);}) || !video->hasActiveFocus()) {
+        qCritical()<<"No pointer delivery to second screen";return false;
+    }
+    qInfo("PASS pointer follows both detached video windows without focus changes");
+    const auto startKeys=sent.size();
+    if(inputVideo->verifySystemKey(0x41,true)|| !inputVideo->verifySystemKey(0x5b,true))return false;
+    QTest::keyClick(secondWindow,Qt::Key_S,Qt::ShiftModifier);
+    if(!inputVideo->verifySystemKey(0x5b,false))return false;
+    QList<int> combo;
+    for(const auto& entry:sent.mid(startKeys))if(entry.type==WorkbenchChannel::Key)
+        combo.append(entry.b?entry.a:-entry.a);
+    if(combo!=QList<int>{0x5b,0x10,0x53,-0x53,-0x10,-0x5b}) {
+        qCritical()<<"Unexpected modifier sequence"<<combo; return false;
+    }
+    for(auto [modifier,key,expected] : {
+        std::tuple<int,Qt::Key,int>{VK_LWIN,Qt::Key_D,'D'}, {VK_LWIN,Qt::Key_E,'E'},
+        {VK_RWIN,Qt::Key_R,'R'}, {VK_RWIN,Qt::Key_Right,VK_RIGHT},
+        {VK_LWIN,Qt::Key_Tab,VK_TAB}, {VK_LMENU,Qt::Key_Tab,VK_TAB},
+        {VK_LMENU,Qt::Key_F4,VK_F4}, {VK_LMENU,Qt::Key_Space,VK_SPACE}}) {
+        const auto from=sent.size();
+        if(!inputVideo->verifySystemKey(modifier,true))return false;
+        QTest::keyClick(secondWindow,key);
+        if(!inputVideo->verifySystemKey(modifier,false))return false;
+        QList<int> keys;
+        for(auto e:sent.mid(from))if(e.type==WorkbenchChannel::Key)keys.append(e.b?e.a:-e.a);
+        if(keys!=QList<int>{modifier,expected,-expected,-modifier}||!video->hasActiveFocus()){
+            qCritical()<<"Shell shortcut routing failed"<<modifier<<expected<<keys;return false;
+        }
+    }
+    if(!inputVideo->verifySystemKey(VK_SNAPSHOT,true)||!inputVideo->verifySystemKey(VK_SNAPSHOT,false))return false;
+    QTest::keyClick(secondWindow,Qt::Key_Tab,Qt::ShiftModifier);
+    for(auto key:{Qt::Key_A,Qt::Key_Z,Qt::Key_S,Qt::Key_F}) {
+        auto from=sent.size();
+        QTest::keyClick(secondWindow,key,Qt::ControlModifier);
+        if(!video->hasActiveFocus() || !std::any_of(sent.cbegin()+from,sent.cend(),[key](auto e){
+            return e.type==WorkbenchChannel::Key && e.a==int(key) && e.b && (e.c&2);
+        }))return false;
+    }
+    qInfo("PASS Win D/E/R/arrow/Tab, Alt Tab/F4/Space, Print Screen, Shift Tab, Ctrl A/Z/S/F");
+    if(!inputVideo->verifySystemKey(0x5c,true))return false;
+    video->setFocus(false);
+    if(area->isVisible()||inputVideo->routeSystemKeys()||sent.last().type!=WorkbenchChannel::ReleaseInput)return false;
+    video->forceActiveFocus();
+    qInfo("PASS foreground Win Shift S ordering, remote cursor bounds and focus release");
+    {
+        QShortcut localPaste(QKeySequence(QStringLiteral("Ctrl+V")),secondWindow);
+        QSignalSpy intercepted(&localPaste,&QShortcut::activated);
+        QSignalSpy files(inputVideo,&RemoteVideoItem::pasteFilesRequested);
+        for (auto copied : {Qt::Key_C,Qt::Key_X}) {
+            const auto from=sent.size();
+            QTest::keyClick(secondWindow,copied,Qt::ControlModifier);
+            if (!inputVideo->clipboardPeer() || !inputVideo->clipboardPeer()->preferRemotePaste()) return false;
+            QTest::keyClick(secondWindow,Qt::Key_V,Qt::ControlModifier);
+            QList<int> edits;
+            for(auto e:sent.mid(from)) if(e.type==WorkbenchChannel::Key && e.a!=VK_CONTROL){
+                if (e.b && !(e.c&2)) return false;
+                edits.append(e.b?e.a:-e.a);
+            }
+            if(edits!=QList<int>{int(copied),-int(copied),'V',-'V'} || !files.isEmpty() ||
+                    !intercepted.isEmpty() || !video->hasActiveFocus()) {
+                qCritical()<<"Remote copy/cut and paste shortcut routing failed"<<edits;return false;
+            }
+        }
+        qInfo("PASS same desktop Ctrl+C/X and Ctrl+V with competing local shortcut");
+    }
     const bool routed=std::any_of(sent.begin(),sent.end(),[](auto event){return event.type==WorkbenchChannel::Pointer&&event.a>=2560&&event.c==5120&&event.d==1440;});
     if(!routed)return false;
     qInfo("Split QA: input coordinates mapped");
@@ -738,6 +885,7 @@ bool checkWorkbenchWindows(QQuickWindow* main,QObject* item,const QString& direc
     }
     if(!session->setControl(false)||session->mayControl()||session->requestPrivacy(true)||
        !waitFor([&]{return !session->controlMode();}))return false;
+    if(area->isVisible()||inputVideo->routeSystemKeys())return false;
     QSignalSpy watchPrivacy(session,&RemoteSession::verificationPrivacyRequest);
     QTest::keyClick(secondWindow,Qt::Key_F7);
     if(!watchPrivacy.isEmpty() || session->requestPrivacy(false))return false;
@@ -780,6 +928,30 @@ bool checkWorkbenchWindows(QQuickWindow* main,QObject* item,const QString& direc
     input.accept({WorkbenchChannel::Key,0x11,1,2},true);input.accept({WorkbenchChannel::Button,1,1},true);input.release();
     if(output.size()!=4||output.at(2).b||output.at(3).b)return false;
     input.accept({WorkbenchChannel::Key,0x41,1},false);if(output.size()!=4)return false;
+    for(int key:{'C','X','V'}){
+        output.clear();
+        input.accept({WorkbenchChannel::Key,key,1,2},true);
+        input.accept({WorkbenchChannel::Key,key,0,2},true);
+        input.release();
+        QList<int> chord;
+        for(const auto& e:output)chord.append(e.b?e.a:-e.a);
+        if(chord!=QList<int>{VK_LCONTROL,key,-key,-VK_LCONTROL})return false;
+    }
+    for(bool modifiersAlreadyHeld:{false,true}){
+        output.clear();
+        if(modifiersAlreadyHeld) {
+            input.accept({WorkbenchChannel::Key,VK_LCONTROL,1,2},true);
+            input.accept({WorkbenchChannel::Key,VK_LSHIFT,1,3},true);
+        }
+        input.accept({WorkbenchChannel::Key,VK_ESCAPE,1,3},true);
+        if(output.size()!=6)return false;
+        for(int key:{VK_ESCAPE,VK_LSHIFT,VK_LCONTROL})input.accept({WorkbenchChannel::Key,key,0},true);
+        input.release();
+        QList<int> chord;
+        for(const auto& e:output)chord.append(e.b?e.a:-e.a);
+        if(chord!=QList<int>{VK_LCONTROL,VK_LSHIFT,VK_ESCAPE,-VK_ESCAPE,-VK_LSHIFT,-VK_LCONTROL})return false;
+    }
+    qInfo("PASS missing Ctrl on focus entry and immediate Ctrl+Shift+Esc release");
     WorkbenchChannel overflow;if(!overflow.create(true))return false;
     for(int i=0;i<511;++i)if(!overflow.input({WorkbenchChannel::Key,0x41,1}))return false;
     if(overflow.input({WorkbenchChannel::Key,0x42,1}))return false;

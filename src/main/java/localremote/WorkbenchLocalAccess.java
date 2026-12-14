@@ -17,14 +17,19 @@ final class WorkbenchLocalAccess {
     private final WorkbenchReceiver receiver;
     private String message="";
     private TailscaleStatus.Result network;
-    private CompletableFuture<TailscaleStatus.Result> detection;
+    private CompletableFuture<TailscaleStatus.Snapshot> detection;
+    private List<String> candidates=List.of();
+    private boolean freshNetwork, explicitDiscovery;
+    private long discoveryUntil;
     private String accountScope;
     private final Path accountDirectory;
     private final SunshineSecretStore secrets=SunshineSecretStore.windows();
     private UserAccount account;
     private AccountDevices accountDevices;
     private volatile AccountPeers peers;
+    private String controlClient="";
     private FileTransfers transfers;
+    private DeviceUpdates updates;
     private String deviceId;
     private boolean starting;
     private Map<String,Object> readyPair=Map.of();
@@ -95,11 +100,14 @@ final class WorkbenchLocalAccess {
     }
 
     private void closeAccount(boolean logout) {
+        if(updates!=null){updates.close();updates=null;}
         var prior=account;
         var previous=peers;
         var jobs=transfers;
         account=null; accountScope=null; peers=null; transfers=null; accountDevices=null;
         starting=false; nextBindAttempt=0; readyPair=Map.of();
+        candidates=List.of();explicitDiscovery=false;discoveryUntil=0;
+        nextNetworkCheck=0;
         receiver.detach(logout);
         try {
             if (previous!=null) previous.close();
@@ -111,8 +119,10 @@ final class WorkbenchLocalAccess {
 
     private void execute(Map<String,Object> request) throws Exception {
         String command = text(request,"command");
+        if (request.containsKey("controlClient")) controlClient=text(request,"controlClient");
         switch (command) {
             case "status" -> {
+                if(Boolean.TRUE.equals(request.get("refreshNetwork")))refreshNetwork();
                 detectNetwork();
                 autoOnline();
             }
@@ -154,8 +164,24 @@ final class WorkbenchLocalAccess {
                 readyPair=Map.of("address",address,"pin",pin,"serverCertificate",target.certificate());
             }
             case "pair-consumed" -> readyPair=Map.of();
-            case "detect" -> {nextNetworkCheck=0;detectNetwork();}
+            case "detect" -> {refreshNetwork();detectNetwork();autoOnline();}
             case "start" -> {if(account==null)throw new IOException("请先登录账号。");autoOnline();}
+            case "check-update" -> {
+                if(updates==null)throw new IOException("此版本没有设备更新通道。");
+                updates.checkNow();
+                refreshNetwork();detectNetwork();autoOnline();
+                if(peers!=null){peers.refreshDiscovery();peers.discover(candidates);}
+            }
+            case "install-update" -> {
+                if(updates==null)throw new IOException("此版本没有设备更新通道。");
+                var source=peers;
+                updates.confirm(text(request,"digest"),(address,digest,position)->{
+                    if(source==null)throw new IOException("发布设备不在线。");
+                    return source.updateBlock(address,digest,position);
+                });
+            }
+            case "screen-on", "screen-off", "screen-driver" ->
+                    receiver.screenCommand(command, text(request,"mode"), text(request,"archive"));
             case "stop","approve","decline","revoke","privacy-on","privacy-off" -> {
                 receiver.command(command,text(request,"id"),text(request,"pin"));
                 message="操作已提交，正在刷新状态。";
@@ -167,9 +193,12 @@ final class WorkbenchLocalAccess {
     private void prepareAccount() throws IOException {
         accountScope=account.scope();
         accountDevices=new AccountDevices(accountDirectory,accountScope,deviceId,secrets);
-        transfers=new FileTransfers(Path.of(System.getProperty("user.home"),"Downloads","JavaRemote"),
-                accountScope,()->peers,receiver::capturing);
+        var folders=new TransferInboxes(Path.of(System.getProperty("user.home"),"Downloads","JavaRemote"),
+                accountDirectory,accountScope,secrets);
+        updates=DeviceUpdates.load();
+        transfers=new FileTransfers(folders,accountScope,()->peers,receiver::capturing);
         starting=true;
+        refreshNetwork();
         message="正在检查 Tailscale…";
     }
 
@@ -183,17 +212,33 @@ final class WorkbenchLocalAccess {
         reply(true);
     }
 
+    private void refreshNetwork(){
+        nextNetworkCheck=0;
+        explicitDiscovery=true;
+        discoveryUntil=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+    }
+
     private void detectNetwork() {
         long now=System.currentTimeMillis();
         if (detection!=null && detection.isDone()) {
-            network=detection.getNow(null);
+            var snapshot=detection.getNow(null);
+            network=snapshot.local();
+            candidates=snapshot.peers();
+            freshNetwork=true;
             detection=null;
-            nextNetworkCheck=now+(network!=null && network.state()==TailscaleStatus.State.CONNECTED?10_000:3_000);
+            nextNetworkCheck=now+(network.state()==TailscaleStatus.State.CONNECTED && network.address()!=null?10_000:3_000);
         }
         if (detection==null && (now>=nextNetworkCheck || nextNetworkCheck-now>10_000)) {
-            detection=CompletableFuture.supplyAsync(TailscaleStatus::detect)
-                    .exceptionally(unavailable->new TailscaleStatus.Result(TailscaleStatus.State.UNKNOWN,null));
+            detection=CompletableFuture.supplyAsync(TailscaleStatus::snapshot)
+                    .exceptionally(unavailable->new TailscaleStatus.Snapshot(new TailscaleStatus.Result(TailscaleStatus.State.UNKNOWN,null)));
         }
+    }
+
+    private boolean syncing(){
+        if(account==null||!explicitDiscovery)return false;
+        if(discoveryUntil-System.nanoTime()>0 && (detection!=null||freshNetwork||peers!=null&&peers.syncing()))return true;
+        explicitDiscovery=false;
+        return false;
     }
 
     private void requireAccountPeers()throws IOException {
@@ -203,6 +248,7 @@ final class WorkbenchLocalAccess {
     }
     private void autoOnline()throws IOException {
         if(account==null || accountDevices==null)return;
+        if(updates!=null)updates.refresh();
         long now=System.currentTimeMillis();
         String address=network!=null&&network.state()==TailscaleStatus.State.CONNECTED?network.address():null;
         if(peers!=null && !peers.address().equals(address)) {
@@ -214,10 +260,12 @@ final class WorkbenchLocalAccess {
             readyPair=Map.of();
         }
         if (!AccountDevices.tailscale(address)) {
+            freshNetwork=false;
             message=network==null?"正在检测 Tailscale…":"已登录，等待 Tailscale 连接";
             return;
         }
         if (peers==null || (!peers.receiving() && (now>=nextBindAttempt || nextBindAttempt-now>5_000))) {
+            freshNetwork=true;
             String name=System.getenv("COMPUTERNAME");
             if(name==null||name.isBlank())name="Windows";
             // The v1 envelope requires a fingerprint even before a host exists.
@@ -238,7 +286,13 @@ final class WorkbenchLocalAccess {
         }
         // Outgoing authentication never depends on the local capture service,
         // the management endpoint, host certificate creation or a free listener.
-        peers.discover();
+        peers.updateChannel(updates);
+        peers.controlClient(controlClient);
+        if(freshNetwork){
+            freshNetwork=false;
+            peers.refreshDiscovery();
+            peers.discover(candidates);
+        }
         if (!peers.receiving()) {
             message="本机接收端口暂不可用，仍可连接其他设备。请检查是否重复打开了工作台。";
             return;
@@ -253,13 +307,18 @@ final class WorkbenchLocalAccess {
         state.put("ok",ok);
         state.put("loggedIn",account!=null);
         state.put("username",account==null?"":account.name());
-        state.put("accountDevices",accountDevices==null?List.of():accountDevices.view(System.currentTimeMillis()));
+        state.put("accountDevices",peers!=null?peers.view():accountDevices==null?List.of():accountDevices.view(System.currentTimeMillis()));
         state.put("readyPair",readyPair);
         state.put("starting",account!=null && (network==null || snapshot.starting()));
+        state.put("syncing",syncing());
         state.put("outgoing",account!=null && peers!=null);
         state.put("fileReady",peers!=null && peers.receiving());
+        if(peers!=null && peers.receiving())state.put("fileChallenges",peers.fileChallenges());
         state.put("online",peers!=null && peers.receiving() && snapshot.online());
         state.put("running",snapshot.running());
+        state.put("update",updates==null?Map.of("message","请使用带设备更新签名的便携版。"):updates.view());
+        state.put("receivingStream",receiver.receivingStream());
+        state.put("superScreen", receiver.screenView());
         state.put("message",account==null && !snapshot.message().isEmpty()?snapshot.message():message);
         state.put("network",network == null ? "正在检测…" : network.label());
         state.put("suggestedAddress",network == null || network.address() == null ? "" : network.address());

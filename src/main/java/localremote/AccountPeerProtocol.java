@@ -12,6 +12,7 @@ import java.util.Map;
 /** Authenticates complete peer requests and responses; passwords never leave the machine. */
 final class AccountPeerProtocol {
     static final int PORT=17881, MAX_BODY=65536;
+    static int replyLimit(String action){return "update".equals(action)?384*1024:MAX_BODY;}
     static final int FILE_CHUNK=1024*1024;
     static int limit(String action){return "file".equals(action)?MAX_BODY+FILE_CHUNK:MAX_BODY;}
     private static final long WINDOW=30_000;
@@ -65,10 +66,10 @@ final class AccountPeerProtocol {
         return hex(account.sign("peer-response-v1",content(address,action,request.nonce(),request.proof(),body)));
     }
     boolean verifiesResponse(String address,String action,Request request,byte[] body,String proof)throws IOException{
-        return body.length<=MAX_BODY&&account.verifies("peer-response-v1",content(address,action,request.nonce(),request.proof(),body),unhex(proof));
+        return body.length<=replyLimit(action)&&account.verifies("peer-response-v1",content(address,action,request.nonce(),request.proof(),body),unhex(proof));
     }
     private static byte[] content(String address,String action,String nonce,String timestamp,byte[] body)throws IOException{
-        if(!action.matches("sync|pair|file")||!address.matches("[0-9.]{7,15}"))throw new IOException("账号协议目标无效。");
+        if(!action.matches("hello|sync|pair|file|update|screen")||!address.matches("[0-9.]{7,15}"))throw new IOException("账号协议目标无效。");
         return (address+"\n"+action+"\n"+nonce+"\n"+timestamp+"\n"+UserAccount.hexHash(body)).getBytes(StandardCharsets.US_ASCII);
     }
     private static String hex(byte[] bytes){return HexFormat.of().formatHex(bytes);}

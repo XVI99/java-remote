@@ -8,6 +8,7 @@ Button {
     id: control
     required property WorkbenchTheme theme
     property bool primary: false
+    property color labelColor: theme.label
     property bool danger: false
     property bool loading: false
     readonly property bool filled: primary || (danger && !flat)
@@ -15,7 +16,7 @@ Button {
         if (!enabled && !loading) return theme.disabled
         if (filled) return theme.onPrimary
         if (danger) return theme.danger
-        return checked || highlighted ? theme.accentLabel : theme.label
+        return checked || highlighted ? theme.accentLabel : labelColor
     }
 
     implicitHeight: primary ? theme.primaryHeight : theme.controlHeight

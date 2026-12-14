@@ -7,6 +7,17 @@ public final class TailscaleStatusTest {
     public static void main(String[] args) {
         String healthy = "{\"BackendState\":\"Running\",\"TailscaleIPs\":[\"100.64.9.2\",\"fd7a::1\"]}";
         var detected = TailscaleStatus.parse(healthy, "100.64.9.2");
+        String combined=Json.stringify(Map.of("BackendState","Running","TailscaleIPs",java.util.List.of("100.64.9.2"),
+                "Peer",Map.of("live",Map.of("Online",true,"TailscaleIPs",java.util.List.of("100.64.9.2","100.64.9.3",
+                        "100.64.9.3","127.0.0.1","192.0.2.1","::1")),"offline",Map.of("Online",false,
+                        "TailscaleIPs",java.util.List.of("100.64.9.4")))));
+        var snapshot=TailscaleStatus.parseSnapshot(combined,"100.64.9.2");
+        check(snapshot.local().equals(detected) && snapshot.peers().equals(java.util.List.of("100.64.9.3")));
+        check(!snapshot.local().json().contains("100.64.9.3"));
+        check(TailscaleStatus.parseSnapshot(combined,null).peers().isEmpty());
+        check(TailscaleStatus.parseSnapshot(combined,"100.64.9.5").peers().isEmpty());
+        check(TailscaleStatus.parseSnapshot(combined.replace("Running","Stopped"),"100.64.9.2").peers().isEmpty());
+        check(TailscaleStatus.parseSnapshot("invalid","100.64.9.2").peers().isEmpty());
         check(detected.state() == TailscaleStatus.State.CONNECTED && "100.64.9.2".equals(detected.address()));
         check(TailscaleStatus.parse(healthy, null).address() == null);
         check(TailscaleStatus.parse(healthy, "100.64.9.3").address() == null);

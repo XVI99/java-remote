@@ -43,6 +43,7 @@
         host.pairState = host.serverCert ? PairStatePaired : PairStateUnpaired;
         _jrcHosts[identifier] = host;
     }
+    [_jrcReceiver reconcile:_jrcRows pins:_jrcPins];
     [self updateHosts];
 }
 
@@ -79,10 +80,23 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
     });
 }
 
+- (void)jrcStartReceiver {
+    [_jrcReceiver stop];
+    _jrcReceiver = _jrcAccount ? [[JRFileReceiver alloc] initWithAccount:_jrcAccount] : nil;
+    __weak typeof(self) weakSelf = self;
+    _jrcReceiver.didUpdate = ^(NSString *status) {
+        typeof(self) owner = weakSelf;
+        if (owner && owner.viewIfLoaded.window) [owner->_jrcWorkbench showInboxStatus:status];
+    };
+    _jrcReceiver.resync = ^{ [weakSelf jrcSyncPeers]; };
+}
+
 - (void)jrcUseAccount:(JRCAccount *)account cache:(NSDictionary *)cache {
+    [_jrcFileSheet invalidateTransfer];
     ++_jrcSaveGeneration;
     [_jrcSyncQueue cancelAllOperations];
     _jrcAccount = account;
+    [self jrcStartReceiver];
     _jrcLastSave = nil;
     _jrcAccountNote = nil;
     _jrcRows = [NSMutableDictionary dictionary];
@@ -120,7 +134,7 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self jrcUseAccount:account cache:cache]; });
     });
     __weak MainFrameViewController *weakSelf = self;
-    [NSTimer scheduledTimerWithTimeInterval:12 repeats:YES block:^(NSTimer *timer) {
+    [NSTimer scheduledTimerWithTimeInterval:8 repeats:YES block:^(NSTimer *timer) {
         MainFrameViewController *controller = weakSelf;
         if (!controller) { [timer invalidate]; return; }
         if (controller.viewIfLoaded.window && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
@@ -164,13 +178,18 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
         message:@"退出后将清除本机的登录凭据。" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"退出登录" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         if (self->_jrcSigningOut || self->_selectedHost) return;
+        [self->_jrcFileSheet invalidateTransfer];
+        [self->_jrcReceiver stop];
         self->_jrcSigningOut = YES;
         dispatch_async(self->_jrcStorage, ^{
             BOOL ok = JRCWrite(@"account", nil);
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_jrcSigningOut = NO;
                 if (ok) [self jrcUseAccount:nil cache:nil];
-                else [self jrcAccountMessage:@"钥匙串不可用，未能退出登录。"];
+                else {
+                    [self jrcStartReceiver];
+                    [self jrcAccountMessage:@"钥匙串不可用，未能退出登录。"];
+                }
             });
         });
     }]];
@@ -252,15 +271,22 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
         NSString *address = row[@"address"];
         if ([_jrcPending containsObject:address] || [row[@"removed"] boolValue]) continue;
         [_jrcPending addObject:address];
+        NSData *pin = _jrcPins[row[@"id"]];
+        NSDate *stamp = _jrcVerified[row[@"id"]];
+        BOOL receiving = pin.length && [JRCDigest(pin) isEqual:row[@"certificate"]] && JRCHasHost(row);
         [_jrcSyncQueue addOperationWithBlock:^{
             NSString *error = nil;
-            NSDictionary *data = [account exchange:address devices:rows pin:nil error:&error];
+            NSDictionary *data = [account discover:address devices:rows verifiedAt:stamp
+                previous:row certificate:pin manual:NO error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (account != self->_jrcAccount) return;
                 [self->_jrcPending removeObject:address];
                 if (self->_selectedHost) return;
                 if (data) {
                     [self jrcMerge:data restore:NO];
+                    if (receiving && [data[@"self"][@"id"] isEqual:row[@"id"]] &&
+                        [self->_jrcPins[row[@"id"]] isEqual:pin])
+                        [self->_jrcReceiver observe:data pin:pin];
                     [self jrcSaveDevices:NO];
                 }
                 if (!self->_jrcPending.count || data) [self jrcRefreshDevices];
@@ -311,6 +337,7 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
 - (void)hostClicked:(TemporaryHost *)host view:(UIView *)view {
     if (!_jrcAccount) { [self jrcAccountAction]; return; }
     if (_selectedHost || _jrcSigningOut || !host || _jrcHosts[host.uuid] != host) return;
+    [_jrcFileSheet invalidateTransfer];
     _selectedHost = host;
     [self jrcCheckAddress:_jrcRows[host.uuid][@"address"] host:host];
 }
@@ -318,11 +345,14 @@ static NSDictionary *JRCLoadDevices(JRCAccount *account) {
 - (void)jrcCheckAddress:(NSString *)address host:(TemporaryHost *)host {
     JRCAccount *account = _jrcAccount;
     if (_jrcSigningOut) return;
-    NSArray *rows = JRCDevicePage(_jrcRows);
+    NSDictionary *peer = host ? [_jrcRows[host.uuid] copy] : nil;
+    NSDate *stamp = host ? _jrcVerified[host.uuid] : nil;
+    NSData *certificate = [host.serverCert copy];
     [self showLoadingFrame:^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSString *error = nil;
-            NSDictionary *result = [account exchange:address devices:rows pin:nil error:&error];
+            NSDictionary *result = [account discover:address devices:@[] verifiedAt:stamp
+                previous:peer certificate:certificate manual:YES error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (account != self->_jrcAccount || self->_selectedHost != host) { [self hideLoadingFrame:nil]; return; }
                 NSString *identifier = result[@"self"][@"id"];

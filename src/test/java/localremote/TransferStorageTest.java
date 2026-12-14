@@ -23,6 +23,8 @@ public final class TransferStorageTest {
             invalid(temp.resolve("invalid"));
             stale(temp.resolve("stale"));
             links(temp);
+            customDirectory(temp.toRealPath());
+            pullRoutes(temp.toRealPath());
             if (Arrays.asList(args).contains("--sparse")) largeResume(temp.resolve("sparse"));
         } finally {
             try (var paths = Files.walk(temp)) {
@@ -214,9 +216,71 @@ public final class TransferStorageTest {
             System.out.println("SKIP symbolic link creation unavailable");
             return;
         }
+        reject(() -> TransferStorage.inboxIdentity(symbolic));
+        reject(() -> TransferStorage.inboxIdentity(symbolic.resolve(".JavaRemote-partials")));
         reject(() -> TransferStorage.scan(symbolic));
         reject(() -> new TransferStorage(symbolic.resolve("subdirectory"), "A", ID));
         check(Files.notExists(inbox.resolve("subdirectory")), "link parents rejected before creation");
+    }
+
+    private static void customDirectory(Path root) throws Exception {
+        var folder = Files.createDirectory(root.resolve("chosen"));
+        var identity = TransferStorage.inboxIdentity(folder);
+        var entry = new Entry("a.bin", false, 1, 0);
+        Path stage;
+        try (var storage = new TransferStorage(folder, "A", ID, identity)) {
+            try (var paths = Files.list(folder.resolve(".JavaRemote-partials"))) {
+                stage = paths.findFirst().orElseThrow();
+            }
+            reject(() -> TransferStorage.inboxIdentity(stage));
+            reject(() -> TransferStorage.inboxIdentity(folder.resolve("../links")));
+            storage.begin(entry);
+            storage.write(0, new byte[]{1});
+            storage.finish(hash(new byte[]{1}));
+            Files.move(folder, root.resolve("old"));
+            Files.createDirectories(stage);
+            Path unrelated = Files.writeString(stage.resolve("unrelated"), "keep");
+            reject(storage::publish);
+            reject(storage::cancel);
+            reject(() -> storage.begin(entry));
+            reject(() -> new TransferStorage(folder, "A", ID, identity));
+            check(Files.readString(unrelated).equals("keep"), "a replacement directory is never written or cleaned");
+        }
+    }
+
+    private static void pullRoutes(Path root) throws Exception {
+        var now=new java.util.concurrent.atomic.AtomicLong();
+        var sender=new AccountDevices.Device(java.util.UUID.randomUUID().toString(),"Fixture","100.64.5.21",47989,ID,0);
+        var other=new AccountDevices.Device(sender.id(),"Fixture","100.64.5.22",47989,ID,0);
+        var folder=new TransferInboxes(root).current();
+        var start=java.util.Map.<String,Object>of("copy","");
+        var files=List.of(root.getRoot().resolve("first.bin").toString(),root.getRoot().resolve("second.bin").toString());
+        try(var browser=new TransferBrowser(now::get)){
+            var active=browser.reserve(sender.id(),sender.address(),files,folder);
+            var idle=browser.reserve(sender.id(),sender.address(),files,folder);
+            var token=active.get(0);
+            reject(()->browser.pending(sender,"other.bin",token,start));
+            reject(()->browser.pending(other,"first.bin",token,start));
+            reject(()->browser.pending(sender,"first.bin",token,java.util.Map.of("copy","clipboard")));
+            var selected=browser.pending(sender,"first.bin",token,start);
+            check(selected.folder().equals(folder)&&selected==browser.pending(sender,"first.bin",token,start),
+                    "transient cleanup does not consume the pinned destination");
+            check(browser.claim(token,selected)&&!browser.claim(token,selected),"single-use return route");
+            reject(()->browser.pending(sender,"first.bin",token,start));
+            now.set(java.util.concurrent.TimeUnit.MINUTES.toNanos(9));
+            selected.batch().advanced(now.get());
+            now.set(java.util.concurrent.TimeUnit.MINUTES.toNanos(11));
+            reject(()->browser.pending(sender,"first.bin",idle.get(0),start));
+            check(browser.pending(sender,"second.bin",active.get(1),start).folder().equals(folder),
+                    "progress of a large first file retains only the matching batch");
+            now.set(java.util.concurrent.TimeUnit.MINUTES.toNanos(19));
+            selected.batch().advanced(now.get());
+            reject(()->browser.pending(sender,"second.bin",active.get(1),start));
+            var dropped=browser.reserve(sender.id(),sender.address(),files,folder);
+            var reservation=browser.pending(sender,"first.bin",dropped.get(0),start);
+            browser.release(dropped);
+            check(!browser.claim(dropped.get(0),reservation),"released route cannot become active");
+        }
     }
 
     private static String hash(byte[] data) throws Exception {

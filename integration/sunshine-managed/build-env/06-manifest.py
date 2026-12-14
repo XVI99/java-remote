@@ -83,7 +83,10 @@ def main() -> int:
     profiles.add_argument('--live-rate', action='store_true')
     profiles.add_argument('--session-access', action='store_true')
     profiles.add_argument('--viewport', action='store_true')
+    profiles.add_argument('--live-desktop', action='store_true')
     args = parser.parse_args()
+    if args.live_desktop:
+        args.viewport = True
     if args.viewport:
         args.session_access = True
     if args.session_access:
@@ -117,6 +120,8 @@ def main() -> int:
         stage = STAGE.with_name('sunshine-jrc-stage-session-access')
     if args.viewport:
         stage = STAGE.with_name('sunshine-jrc-stage-viewport')
+    if args.live_desktop:
+        stage = STAGE.with_name('sunshine-jrc-stage-live-desktop')
     paced_display = args.paced_fixed_display or args.display_reconnect or args.desktop_services
     canvas_pick = args.canvas_point_selection or paced_display
     canvas_heartbeat = args.canvas_control_heartbeat or canvas_pick
@@ -248,6 +253,15 @@ def main() -> int:
         assert b'jrcScreen' in image and b'screenKey' in image
         assert sha256(patch) == "8f267ac201fde9f21d401032eec4367491c01b9abea031df2fd0b05eeefb44bb"
         manifest['runtimePatches'].append({'id': 'jrc-single-display-stream-v1', 'sha256': sha256(patch)})
+    if args.live_desktop:
+        assert all(key in image for key in (b'/jrc/format', b'liveFormat', b'/jrc/clipboard/v2', b'clipboardBundle'))
+        for name, source, digest in (
+            ('jrc-live-format-v1', 'patches/0020-live-format.patch', "7664e5372a3def81355f522ce1079e34562b70544e07db833dc2278eaf9e5beb"),
+            ('jrc-clipboard-v2', 'patches/0021-clipboard.patch', "9bed35106060c034be2759651772fbfd35f1cb84353f4c4d8d96a1459a75810b"),
+            ('jrc-clipboard-formats-v2', 'desktop-services/jrc_clipboard.hpp', "c9ed46cd6ad3d377a7eaecbf43bc5a470dcac0f30307c881a375b9374b2b6107"),
+        ):
+            assert sha256(Path(__file__).resolve().parents[1] / source) == digest
+            manifest['runtimePatches'].append({'id': name, 'sha256': digest})
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(json.dumps({k: manifest[k] for k in ('schema', 'sourceCommit', 'managedPatchId', 'managedPatchSha256', 'sunshineExeSha256', 'fileCount', 'totalBytes')}, indent=2))
     print('imports:', ', '.join(exe_imports))

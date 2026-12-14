@@ -8,6 +8,7 @@ import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.win32.StdCallLibrary;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -150,6 +151,86 @@ final class VirtualDisplayPackage {
             return handle;
         } finally {
             if (!checked) SourceFiles.INSTANCE.CloseHandle(handle);
+        }
+    }
+
+    // The driver-only package does not advertise a tablet mode by default.
+    // Never write to a registry-supplied location or override an existing file.
+    static TabletSettings tabletSettings() throws IOException {
+        int result=DriverRegistry.INSTANCE.RegGetValueW(Pointer.createConstant((long)(int)0x80000002),
+                new WString("SOFTWARE\\MikeTheTech\\VirtualDisplayDriver"), new WString("VDDPATH"),
+                0xffff, null, null, new IntByReference());
+        if (result!=2 && result!=3) return null; // existing override, or cannot determine
+        return TabletSettings.create(Path.of("C:\\VirtualDisplayDriver"));
+    }
+
+    private interface DriverRegistry extends StdCallLibrary {
+        DriverRegistry INSTANCE=Native.load(NativeDisplays.systemDll("advapi32"),DriverRegistry.class);
+        int RegGetValueW(Pointer key,WString subkey,WString value,int flags,Pointer type,Pointer data,IntByReference size);
+    }
+
+    static final class TabletSettings implements AutoCloseable {
+        private final Path directory, file;
+        private final boolean createdDirectory;
+        private final String xml;
+        private Pointer lock;
+        private boolean written;
+
+        private TabletSettings(Path directory,boolean createdDirectory) {
+            this.directory=directory;
+            this.createdDirectory=createdDirectory;
+            file=directory.resolve("vdd_settings.xml");
+            xml="""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!-- giantsRemote temporary monitor %s -->
+                <vdd_settings>
+                    <monitors><count>1</count></monitors>
+                    <gpu><friendlyname>default</friendlyname></gpu>
+                    <global><g_refresh_rate>60</g_refresh_rate></global>
+                    <resolutions>
+                        <resolution><width>1920</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+                        <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+                    </resolutions>
+                </vdd_settings>
+                """.formatted(java.util.UUID.randomUUID());
+        }
+
+        static TabletSettings create(Path directory) throws IOException {
+            boolean created=false;
+            try { Files.createDirectory(directory); created=true; }
+            catch (java.nio.file.FileAlreadyExistsException existing) { /* Respect an installed driver. */ }
+            var settings=new TabletSettings(directory,created);
+            try {
+                settings.lock=lockSource(directory,true);
+                if (!Files.exists(settings.file,NOFOLLOW_LINKS)) {
+                    Files.writeString(settings.file,settings.xml,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+                    settings.written=true;
+                }
+                return settings;
+            } catch(IOException|RuntimeException error) {
+                settings.close();
+                throw new IOException("无法提供临时 4:3 配置，请检查虚拟显示器的驱动目录。",error);
+            }
+        }
+
+        @Override public void close() {
+            if (lock==null) return;
+            try {
+                if (written && Files.isRegularFile(file,NOFOLLOW_LINKS) && Files.size(file)<2048) {
+                    try (var input=Files.newInputStream(file,NOFOLLOW_LINKS)) {
+                        if (!java.util.Arrays.equals(xml.getBytes(StandardCharsets.UTF_8),input.readNBytes(2048)))return;
+                    }
+                    Files.delete(file);
+                }
+            } catch(IOException ignored) { /* Never replace or force removal of a changed or locked file. */ }
+            finally {
+                SourceFiles.INSTANCE.CloseHandle(lock);
+                lock=null;
+            }
+            if (createdDirectory) {
+                try { Files.delete(directory); }
+                catch(IOException ignored) { /* Leave a non-empty directory intact. */ }
+            }
         }
     }
 

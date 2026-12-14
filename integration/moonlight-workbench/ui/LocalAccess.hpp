@@ -16,6 +16,7 @@
 #include <QElapsedTimer>
 #include "backend/identitymanager.h"
 #include "TransferBridge.hpp"
+#include "FileControlProof.hpp"
 
 class LocalAccess : public QObject {
     Q_OBJECT
@@ -25,6 +26,7 @@ class LocalAccess : public QObject {
 public:
     explicit LocalAccess(QObject* parent = nullptr)
         : QObject(parent), transfers(process,[this] { emit transferChanged(); }) {
+        transfers.addControlProof = [this](QVariantMap& command){ fileProof.attach(command); };
         // Status drives Tailscale recovery and receiver startup. It must keep
         // running with no visible windows and no Qt Quick animation clock.
         retryTimer.setSingleShot(true);
@@ -40,7 +42,7 @@ public:
             if (!shuttingDown && !waiting) request({{"command",QStringLiteral("status")}});
         });
         connect(this, &LocalAccess::stateChanged, this, [this] {
-            const int interval = values.value("starting").toBool() ? 500 : 2000;
+            const int interval = values.value("starting").toBool() || values.value("syncing").toBool() ? 500 : 2000;
             if (statusPoll.interval() != interval) statusPoll.setInterval(interval);
         });
         replyDeadline.setSingleShot(true);
@@ -72,7 +74,15 @@ public:
                     return;
                 }
                 if (transfer) {
-                    transfers.accept(response.object().toVariantMap());
+                    auto update = response.object().toVariantMap();
+                    // Directory pages are one-shot events. Keep potentially
+                    // sensitive names out of the persistent transfer snapshot.
+                    // Install a refreshed session before QML reissues the directory read.
+                    if (update.contains("fileChallenges"))
+                        fileProof.update(update.take("fileChallenges").toMap());
+                    const auto page = update.take("browser").toMap();
+                    transfers.accept(update);
+                    if (!page.isEmpty() && !shuttingDown) emit transferBrowser(page);
                     continue;
                 }
                 replyDeadline.stop();
@@ -81,7 +91,9 @@ public:
                 waiting = false;
                 if (healthy.isValid() && healthy.elapsed() >= 15000) failures=0;
                 if (!healthy.isValid()) healthy.start();
-                const auto updated = response.object().toVariantMap();
+                auto updated = response.object().toVariantMap();
+                fileProof.update(updated.take("fileChallenges").toMap());
+                updated.insert("fileProofVersions",fileProof.versions());
                 transfers.setEnabled(!shuttingDown && updated.value("loggedIn").toBool() && pending.value("command").toString() != "logout");
                 const bool different = values != updated;
                 if (different) { values = updated; emit stateChanged(); }
@@ -123,11 +135,27 @@ public:
     QVariantMap transferState() const { return transfers.state(); }
     bool busy() const { return interactiveBusy; }
 
-    Q_INVOKABLE bool sendFiles(const QString& address, const QVariantList& urls, const QString& id) { return transfers.sendFiles(address,urls,id); }
-    Q_INVOKABLE bool pasteFiles(const QString& address, const QString& id) { return transfers.paste(address,id); }
+    Q_INVOKABLE bool sendFiles(const QString& address, const QVariantList& urls, const QString& id,
+                               const QString& inbox, const QString& destination = QString()) {
+        return transfers.sendFiles(address,urls,id,inbox,destination);
+    }
+    Q_INVOKABLE bool pasteFiles(const QString& address, const QString& id, const QString& inbox,
+                                const QString& destination = QString()) {
+        return transfers.paste(address,id,inbox,destination);
+    }
+    Q_INVOKABLE bool browseFiles(const QString& side, const QString& path, int offset, const QString& address,
+                                 const QString& id, const QString& serial) {
+        return transfers.browse(side,path,offset,address,id,serial);
+    }
+    Q_INVOKABLE bool transferPaths(bool pull, const QString& address, const QVariantList& paths,
+                                  const QString& id, const QString& inbox, const QString& destination) {
+        return transfers.transferPaths(pull,address,paths,id,inbox,destination);
+    }
     Q_INVOKABLE void requestRemoteCopy(const QString& address, const QString& id) { transfers.requestCopy(address,id); }
     Q_INVOKABLE bool transferAction(const QString& action, const QString& id) { return transfers.action(action,id); }
-    Q_INVOKABLE void openInbox() { transfers.openInbox(); }
+    Q_INVOKABLE bool chooseInbox(const QUrl& folder) { return transfers.chooseInbox(folder); }
+    Q_INVOKABLE bool resetInbox() { return transfers.resetInbox(); }
+    Q_INVOKABLE bool openInbox(const QString& job) { return transfers.openInbox(job); }
     Q_INVOKABLE void setTransferContext(const QString& address, bool control, bool congested) {
         transfers.setContext(address,control,congested);
     }
@@ -141,8 +169,10 @@ public:
     Q_INVOKABLE void refreshAfterWake() {
         if (shuttingDown) return;
         if (retryTimer.isActive()) initialize();
-        else if (process.state() == QProcess::Running && !waiting)
-            request({{"command",QStringLiteral("status")}});
+        else if (process.state() == QProcess::Running) {
+            refreshNetwork = true;
+            if (!waiting) request({{"command",QStringLiteral("status")}});
+        }
     }
 
     Q_INVOKABLE void initialize() {
@@ -153,6 +183,9 @@ public:
         if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DIR")&&!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_REAL_HELPER")) {
             values={{"ok",true},{"loggedIn",!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ACCOUNT") && !qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_ENTRY")},
                     {"network",QStringLiteral("合成网络状态")}};
+            if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_V3"))
+                values.insert("update",QVariantMap{{"current","2026.01.01"},{"version","2026.01.02"},
+                    {"digest","fixture"},{"message",QStringLiteral("已验证发布签名 · 112 MB")}});
             if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK")) {
                 QFile host(QDir(qEnvironmentVariable("JRC_WORKBENCH_VERIFY_DIR")).filePath("host.sha256"));
                 if (!host.open(QIODevice::ReadOnly)) return;
@@ -182,11 +215,31 @@ public:
         process.start();
     }
 
+    Q_INVOKABLE bool restartAfterUpdate() {
+#ifdef JRC_WORKBENCH_VERIFICATION
+        if (qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_V3")) {
+            ++verificationRestarts;
+            return true;
+        }
+#endif
+        if (shuttingDown || !values.value("update").toMap().value("installed").toBool()
+            || qEnvironmentVariableIntValue("JRC_WORKBENCH_SUPERVISED") != 1
+            || !qEnvironmentVariableIsEmpty("JRC_WORKBENCH_SESSION_KEY")) return false;
+        // The supervisor verifies the signed receipt and executable again after
+        // the owned helper and single-instance tray window have shut down.
+        QCoreApplication::exit(0x4a53);
+        return true;
+    }
+
     Q_INVOKABLE bool request(QVariantMap arguments) {
 #ifdef JRC_WORKBENCH_VERIFICATION
         if(qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_DIR")&&!qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_REAL_HELPER")) {
             const auto command=arguments.value("command").toString();
             if (command == QStringLiteral("status")) ++verificationPolls;
+            if (command == QStringLiteral("install-update") && arguments.value("digest")=="fixture") {
+                ++verificationUpdates;
+                values.insert("update",QVariantMap{{"busy",true},{"percent",1}});
+            }
             if (command == QStringLiteral("pair-peer") && qEnvironmentVariableIsSet("JRC_WORKBENCH_VERIFY_LOOPBACK")) {
                 const auto peer = values.value("accountDevices").toList().first().toMap();
                 if (arguments.value("address").toString()!="127.0.0.1" || peer.value("port").toInt()!=54989) return false;
@@ -231,6 +284,14 @@ public:
         values.insert("accountDevices",rows);
         emit stateChanged(); emit changed();
     }
+    int verificationUpdates = 0;
+    int verificationRestarts = 0;
+    void verificationUpdateState(bool installed, bool stream) {
+        values.insert("update",installed ? QVariantMap{{"installed",true},{"percent",100}}
+                : QVariantMap{{"digest","fixture"},{"version","2026.01.02"},{"local",true}});
+        values.insert("receivingStream",stream);
+        emit stateChanged(); emit changed();
+    }
     int verificationPolls = 0;
     int verificationStarts = 0;
     qint64 verificationProcessId() const {return process.processId();}
@@ -240,13 +301,21 @@ public:
 signals:
     void stateChanged();
     void transferChanged();
+    void transferBrowser(const QVariantMap& page);
     void busyChanged();
     void changed();
 
 private:
     bool send(QVariantMap arguments) {
-        if(arguments.value("command")==QStringLiteral("pair-peer"))
-            arguments.insert("certificate",QString::fromLatin1(QCryptographicHash::hash(IdentityManager::get()->getCertificate(),QCryptographicHash::Sha256).toHex()));
+        // Bind file browsing to the same client identity we use for pairing.
+        const auto fingerprint = QCryptographicHash::hash(IdentityManager::get()->getCertificate(), QCryptographicHash::Sha256).toHex();
+        arguments.insert("controlClient", QString::fromLatin1(fingerprint));
+        if (arguments.value("command") == QStringLiteral("pair-peer"))
+            arguments.insert("certificate", QString::fromLatin1(fingerprint));
+        if (refreshNetwork && arguments.value("command") == QStringLiteral("status")) {
+            arguments.insert("refreshNetwork", true);
+            refreshNetwork = false;
+        }
         auto data = QJsonDocument(QJsonObject::fromVariantMap(arguments)).toJson(QJsonDocument::Compact);
         data.append('\n');
         if (data.size() > 16384 || process.write(data) != data.size()) return false;
@@ -285,12 +354,15 @@ private:
         values.insert(QStringLiteral("online"),false);
         values.insert(QStringLiteral("outgoing"),false);
         values.insert(QStringLiteral("fileReady"),false);
+        fileProof.update({});
         values.remove(QStringLiteral("starting"));
         values.insert(QStringLiteral("message"),message);
         emit stateChanged(); emit changed();
     }
+    FileControlProof fileProof;
     QTimer retryTimer;
     QElapsedTimer healthy;
+    bool refreshNetwork = false;
     QTimer statusPoll;
     QTimer replyDeadline;
     QProcess process;

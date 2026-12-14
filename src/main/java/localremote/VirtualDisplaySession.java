@@ -7,7 +7,6 @@ import java.util.List;
 /** Starts and verifies the Windows display owned by a software device lease. */
 final class VirtualDisplaySession implements AutoCloseable {
     private static final Duration WAIT = Duration.ofSeconds(8);
-    private static final Win32DisplayTopology.Mode REQUESTED_MODE = Win32DisplayTopology.Mode.QHD_60;
     private final WindowsSoftwareDisplay device;
     private final List<Win32DisplayTopology.Output> baseline;
     private final Win32DisplayTopology.Output target;
@@ -23,6 +22,12 @@ final class VirtualDisplaySession implements AutoCloseable {
 
     /** Called by the local device owner after the operator approves creation. */
     static VirtualDisplaySession open() throws IOException, InterruptedException {
+        return open(Win32DisplayTopology.Mode.QHD_60);
+    }
+
+    static VirtualDisplaySession open(Win32DisplayTopology.Mode mode) throws IOException, InterruptedException {
+        if (!Win32DisplayTopology.Mode.QHD_60.equals(mode) && !Win32DisplayTopology.Mode.TABLET_60.equals(mode))
+            throw new IOException("不支持的超级屏模式。");
         var staged = VirtualDisplayPackage.inspect();
         if (staged.state() != VirtualDisplayPackage.State.REVIEWED) throw new IOException(staged.state().label);
         var present = VirtualDisplayStatus.detect();
@@ -31,12 +36,20 @@ final class VirtualDisplaySession implements AutoCloseable {
         if (baseline.stream().anyMatch(output -> output.adapter() == null || output.adapter().mttVdd())) {
             throw new IOException("现有显示器的设备身份无法确认。");
         }
+        try (var settings = mode.equals(Win32DisplayTopology.Mode.TABLET_60)
+                ? VirtualDisplayPackage.tabletSettings() : null) {
+            return create(mode, staged, baseline);
+        }
+    }
+
+    private static VirtualDisplaySession create(Win32DisplayTopology.Mode mode, VirtualDisplayPackage.Inspection staged,
+                                                List<Win32DisplayTopology.Output> baseline) throws IOException, InterruptedException {
         var device = WindowsSoftwareDisplay.open();
         try {
-            var target = awaitTarget(device.instanceId(), baseline, staged, null, null);
-            if (!REQUESTED_MODE.matches(target)) {
-                var expected = Win32DisplayTopology.setOwnedMode(baseline, target, REQUESTED_MODE);
-                target = awaitTarget(device.instanceId(), baseline, staged, target.targetPath(), expected);
+            var target = awaitTarget(device.instanceId(), baseline, staged, mode, null, null);
+            if (!mode.matches(target)) {
+                var expected = Win32DisplayTopology.setOwnedMode(baseline, target, mode);
+                target = awaitTarget(device.instanceId(), baseline, staged, mode, target.targetPath(), expected);
             }
             return new VirtualDisplaySession(device, baseline, target);
         } catch (IOException | InterruptedException | RuntimeException | LinkageError failure) {
@@ -90,7 +103,7 @@ final class VirtualDisplaySession implements AutoCloseable {
     }
 
     private static Win32DisplayTopology.Output awaitTarget(String instanceId, List<Win32DisplayTopology.Output> baseline,
-                                                           VirtualDisplayPackage.Inspection staged,
+                                                           VirtualDisplayPackage.Inspection staged, Win32DisplayTopology.Mode mode,
                                                            String expectedPath, Win32DisplayTopology.Bounds expectedBounds)
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + WAIT.toNanos();
@@ -100,7 +113,7 @@ final class VirtualDisplaySession implements AutoCloseable {
                 if (!unmodified(baseline, current)) throw new IOException("创建超级屏时现有显示布局发生变化。");
                 var own = addedTarget(instanceId, baseline, current);
                 if (own != null && (expectedBounds == null || expectedPath.equals(own.targetPath())
-                        && REQUESTED_MODE.matches(own) && expectedBounds.rectangle().equals(own.desktop().bounds()))
+                        && mode.matches(own) && expectedBounds.rectangle().equals(own.desktop().bounds()))
                         && VirtualDisplayStatus.detect() == VirtualDisplayStatus.State.RUNNING) {
                     String driver = VirtualDisplayStatus.activeDriverInf(instanceId);
                     if (driver != null) {
@@ -114,7 +127,7 @@ final class VirtualDisplaySession implements AutoCloseable {
             Thread.sleep(150);
         } while (System.nanoTime() < deadline);
         throw new IOException(expectedBounds == null ? "Windows 未确认新的扩展超级屏。"
-                : "Windows 未确认超级屏已使用 2560 × 1440、60 Hz 模式。");
+                : "Windows 未确认超级屏支持 " + mode.width() + " × " + mode.height() + "、60 Hz。");
     }
 
     private static List<Win32DisplayTopology.Output> readActiveOutputs() {

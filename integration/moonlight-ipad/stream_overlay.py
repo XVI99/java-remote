@@ -15,9 +15,11 @@ def apply(files, stock, edit):
 #if !TARGET_OS_TV
 #include "JavaRemoteStreamRate.inc"
 extern int LiJavaRemoteRateSupported(void);
+extern int LiJavaRemoteMinimumRate(void);
 extern int LiSendJavaRemoteMode(int control);
 extern int LiSendJavaRemoteRate(uint16_t permille);
 extern uint32_t LiJavaRemoteLossReport(void);
+extern void LiJavaRemoteGetLinkStats(uint32_t *video, uint32_t *recovered, uint32_t *failed);
 extern int LiSendJavaRemotePrivacyRequest(int enabled);
 #endif''')
     edit(stream, '    UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;', '''    UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
@@ -28,7 +30,9 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
     JRStreamRate _jrcRate;
     NSTimer *_jrcFoldTimer;
     UIButton *_jrcHandle, *_jrcKeyboard, *_jrcDisplay, *_jrcCopy, *_jrcPaste;
-    UIView *_jrcBackdrop, *_jrcHUD;
+    UIView *_jrcBackdrop, *_jrcHUD, *_jrcHUDBackground;
+    NSLayoutConstraint *_jrcHUDLeft, *_jrcHUDRight;
+    UISegmentedControl *_jrcAlphaSteps;
     UIVisualEffectView *_jrcPanel;
     UIScrollView *_jrcScroll;
     UISegmentedControl *_jrcMode, *_jrcSections, *_jrcPresets;
@@ -46,7 +50,8 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '''#if TARGET_OS_TV
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
 #else
-    _jrcWatchOnly = [NSUserDefaults.standardUserDefaults boolForKey:@"JRWatchOnly"];
+    _jrcWatchOnly = self.streamConfig.jrRecovering ? self.streamConfig.jrResumeWatchOnly :
+        [NSUserDefaults.standardUserDefaults boolForKey:@"JRWatchOnly"];
     _jrcPopEnabled = self.navigationController.interactivePopGestureRecognizer.enabled;
     self.navigationController.interactivePopGestureRecognizer.enabled = NO;
 #endif''')
@@ -87,6 +92,11 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
          '''- (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
     _jrcInactive = YES;
+    if (_jrcRecoveryClient || (self.streamConfig.jrRecovering && !_jrcReady && !_jrcEnded)) {
+        [self returnToMainFrame];
+        return;
+    }
+    _jrcLive.queued = false;
     [self jrcSendSessionMode];
     [self jrcStopTextSync];
     [self jrcSyncStreamInput];
@@ -141,6 +151,10 @@ extern int LiSendJavaRemotePrivacyRequest(int enabled);
 #endif
 ''')
 
+    terminated = original.index('- (void)connectionTerminated:')
+    before = original[terminated:original.index('        // Allow the display to go to sleep now', terminated)]
+    guard = before + '#if !TARGET_OS_TV\n        if (self->_jrcClosing) return;\n'
+    edit(stream, guard, guard + '        if ([self jrcTryRecovery:errorCode]) return;\n')
     manager = 'Limelight/Stream/StreamManager'
     for anchor in ('    NSString* pairStatus = [serverInfoResp getStringTag:@"PairStatus"];',
                    '    HttpResponse* launchResp = [[HttpResponse alloc] init];',
@@ -236,6 +250,7 @@ static void JRStopAudio(void) { SDL_AtomicSet(&jrAudioStopping, 1); }''')
         // Left button up on finger up''')
     edit('Limelight/Input/RelativeTouchHandler.m', '    UIView* view;', '    __weak UIView* view;')
     patch_input(stock, edit)
+    patch_live_renderer(files, edit)
 
 
 def patch_input(stock, edit):
@@ -366,3 +381,70 @@ def patch_input(stock, edit):
          '    if (!self.userInteractionEnabled) return NO;')
     edit(view, '- (BOOL)canBecomeFirstResponder {\n    return YES;', '- (BOOL)canBecomeFirstResponder {\n    return self.userInteractionEnabled;')
     edit(view, '    NSString *charset = ', '    if (!self.userInteractionEnabled) return @[];\n    NSString *charset = ')
+
+
+def patch_live_renderer(files, edit):
+    """Reconfigure the existing decoder's geometry and display clock on main."""
+    method = '- (void)jrcApplyWidth:(int)width height:(int)height fps:(int)fps'
+    for name, anchor in (('VideoDecoderRenderer', '- (void)start;'),
+                         ('StreamManager', '- (void) stopStream;'),
+                         ('Connection', '-(void) terminate;')):
+        edit(f'Limelight/Stream/{name}.h', anchor, method + ';\n' + anchor)
+    edit('Limelight/Stream/StreamManager.m', '- (void) stopStream', method + """ {
+    if (!self.cancelled) [_connection jrcApplyWidth:width height:height fps:fps];
+}
+
+- (void) stopStream""")
+    edit('Limelight/Input/StreamView.h', '- (void)jrcToggleKeyboard;',
+         '- (void)jrcSetAspectRatio:(float)ratio;\n- (void)jrcToggleKeyboard;')
+    edit('Limelight/Input/StreamView.m', '- (CGSize) getVideoAreaSize {', """- (void)jrcSetAspectRatio:(float)ratio {
+    streamAspectRatio = ratio;
+#if !TARGET_OS_TV
+    if (@available(iOS 13.4, *)) {
+        for (id<UIInteraction> item in self.interactions) {
+            if ([item isKindOfClass:UIPointerInteraction.class]) [(UIPointerInteraction *)item invalidate];
+        }
+    }
+#endif
+}
+
+- (CGSize) getVideoAreaSize {""")
+
+    # Moonlight rebuilds the format description on every IDR. Keep that path
+    # and its display layer. Reuse the initial layout and pacing rules in place.
+    renderer = 'Limelight/Stream/VideoDecoderRenderer.m'
+    source = files[renderer]
+    start = source.index('    // Ensure the AVSampleBufferDisplayLayer is sized')
+    end = source.index('    // Hide the layer until', start)
+    layout = source[start:end]
+    link = source.index('    [_displayLink addToRunLoop:')
+    pacing = source[source.index('    if (@available(', source.index('- (void)start\n')):link]
+    edit(renderer, layout, '    [self jrcLayoutLayer];\n\n')
+    edit(renderer, pacing, '    [self jrcUpdatePacing];\n')
+    edit(renderer, 'forMode:NSDefaultRunLoopMode];', 'forMode:NSRunLoopCommonModes];')
+    edit(renderer, '- (void)reinitializeDisplayLayer', f"""- (void)jrcLayoutLayer {{
+{layout.rstrip()}
+}}
+
+- (void)jrcUpdatePacing {{
+{pacing.rstrip()}
+}}
+
+{method} {{
+    NSAssert(NSThread.isMainThread, @"Live format must run on the UI thread");
+    float ratio = (float)width / (float)height;
+    if (ratio != _streamAspectRatio) {{
+        _streamAspectRatio = ratio;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self jrcLayoutLayer];
+        [_view jrcSetAspectRatio:ratio];
+        [CATransaction commit];
+    }}
+    if (frameRate != fps) {{
+        frameRate = fps;
+        [self jrcUpdatePacing];
+    }}
+}}
+
+- (void)reinitializeDisplayLayer""")
